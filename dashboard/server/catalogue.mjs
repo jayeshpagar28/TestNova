@@ -46,11 +46,19 @@ const priorityOf = (cell) => {
 const TC = /\b(TC-(?:[A-Z0-9]+-)+[A-Z]?\d+[a-z]?)\b/;
 const titleCase = (slug) => slug.replace(/(^|-)(\w)/g, (_, s, c) => (s ? ' ' : '') + c.toUpperCase());
 
-/** TC id -> its plan fields, from every "| ID | ... |" or "| Test Case ID | ... |" table in the test plans. */
+/**
+ * TC id -> its plan fields, from every "| ID | ... |" or "| Test Case ID | ... |" table in the test
+ * plans: the plan folder itself, and the per-type folders of a combined run (qa/03-test-plan/<type>/).
+ */
 function readPlans(PLAN_DIR) {
   const plans = new Map();
   if (!existsSync(PLAN_DIR)) return plans;
-  for (const file of readdirSync(PLAN_DIR).filter((f) => f.endsWith('.md'))) {
+  const files = readdirSync(PLAN_DIR, { withFileTypes: true }).flatMap((e) => {
+    if (e.isFile()) return e.name.endsWith('.md') ? [e.name] : [];
+    if (!e.isDirectory()) return [];
+    return readdirSync(join(PLAN_DIR, e.name)).filter((f) => f.endsWith('.md')).map((f) => join(e.name, f));
+  });
+  for (const file of files) {
     let header = null;
     const stat = statSync(join(PLAN_DIR, file));
     const fileDate = new Date(Math.min(stat.birthtimeMs || stat.mtimeMs, stat.mtimeMs)).toISOString().slice(0, 10);

@@ -32,11 +32,19 @@ export interface Role {
 
 /** null is "Full Coverage (Current Behaviour)", the default. */
 export type TestingType = 'ui' | 'functional' | 'security' | null;
+/** A project's testing types: several make a combined run; an empty list is Full Coverage. */
+export type TestingTypeKey = Exclude<TestingType, null>;
 export interface TestingTypeOption {
   key: TestingType;
   label: string;
   available: boolean;
 }
+
+/** The label of a set of testing types, as the server writes it ("UI Testing + Functional Testing"). */
+export const typesLabel = (options: TestingTypeOption[], keys: TestingTypeKey[] | undefined) =>
+  keys?.length
+    ? options.filter((o) => o.key && keys.includes(o.key)).map((o) => o.label).join(' + ') || keys.join(' + ')
+    : options.find((o) => o.key === null)?.label ?? 'Full Coverage (Current Behaviour)';
 
 export interface Project {
   id: string;
@@ -44,7 +52,7 @@ export interface Project {
   url: string;
   environment: string;
   browsers: Browser[];
-  testingType?: TestingType;
+  testingTypes?: TestingTypeKey[];
   roles: Role[];
   sources: Source[];
   createdAt: string;
@@ -70,6 +78,18 @@ export interface Stage {
   counts: Record<string, number>;
   files: string[];
   result: { cost: number | null; turns: number; summary: string } | null;
+  /** A combined run's stage 3 or 4: one agent per testing type, run in turn. */
+  parts?: StagePart[] | null;
+}
+
+export interface StagePart {
+  key: TestingTypeKey;
+  agent: string;
+  status: StageStatus;
+  error: string | null;
+  startedAt: number | null;
+  endedAt: number | null;
+  result: { cost: number | null; turns: number; summary: string } | null;
 }
 
 export interface Pipeline {
@@ -81,10 +101,10 @@ export interface Pipeline {
   current: number | null;
   engine: 'sdk' | 'cli' | null;
   stages: Stage[];
-  testingType: TestingType;
+  testingTypes: TestingTypeKey[];
   testingTypeLabel: string;
-  /** The project's testing type was changed after this run started; Start offers the switch. */
-  pendingTestingType?: { key: TestingType; label: string } | null;
+  /** The project's testing types were changed after this run started; Start offers the switch. */
+  pendingTestingType?: { keys: TestingTypeKey[]; label: string } | null;
   /** Is a Claude account connected on the server's PC? null: it cannot be told, nothing is blocked. */
   claude?: { connected: boolean | null; via?: string };
   /** Security Testing: who confirmed the authorization, when, and for what. */
@@ -125,7 +145,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 export const setupApi = {
   project: () => call<{ project: Project | null; canControl: boolean; testingTypes?: TestingTypeOption[] }>('GET', 'project'),
   checkUrl: (url: string) => call<{ reachable: boolean; status: number | null; error?: string; ms: number; finalUrl?: string }>('POST', 'project/check-url', { url }),
-  save: (body: { id?: string; name: string; url: string; environment: string; browsers: Browser[]; testingType: TestingType; roles: { name: string; username?: string; password?: string }[] }) =>
+  save: (body: { id?: string; name: string; url: string; environment: string; browsers: Browser[]; testingTypes: TestingTypeKey[]; roles: { name: string; username?: string; password?: string }[] }) =>
     call<Project>('POST', 'project', body),
   addFile: (name: string, data: string) => call<Source>('POST', 'project/sources', { kind: 'file', name, data }),
   addLink: (url: string) => call<Source>('POST', 'project/sources', { kind: 'link', url }),

@@ -10,7 +10,28 @@ import { Orb } from '../Orb';
 import { ThemeToggle } from '../ThemeToggle';
 import { EASE_OUT, PARTICLES } from '../../theme';
 import { goDashboard, goSetup } from '../../lib/router';
-import { ApiError, fmtElapsed, pipelineApi, usePipeline, type LogEntry, type Pipeline, type Stage, type StageStatus } from '../../data/setup';
+import { ApiError, fmtElapsed, pipelineApi, usePipeline, type LogEntry, type Pipeline, type Stage, type StagePart, type StageStatus } from '../../data/setup';
+
+const PART_LABEL: Record<StagePart['key'], string> = { ui: 'UI Testing', functional: 'Functional Testing', security: 'Security Testing' };
+
+/** A combined run's stage 3 or 4: each testing type's agent, in the order they run. */
+function StageParts({ parts }: { parts: StagePart[] }) {
+  return (
+    <ol className="flex flex-col gap-1.5" aria-label="Agents of this stage, one per testing type">
+      {parts.map((p, i) => (
+        <li key={p.key} className="flex items-center gap-2 rounded-xl border border-line bg-white/[0.02] px-3 py-1.5 text-[12px]">
+          {p.status === 'passed' ? <CheckCircle2 size={13} className="shrink-0 text-good" />
+            : p.status === 'running' ? <Loader2 size={13} className="shrink-0 animate-spin text-electric" />
+              : p.status === 'failed' || p.status === 'stopped' ? <CircleAlert size={13} className="shrink-0 text-bad" />
+                : <CircleDashed size={13} className="shrink-0 text-ink-3" />}
+          <span className="text-ink">{i + 1}. {PART_LABEL[p.key] ?? p.key}</span>
+          <span className="truncate text-ink-3">{p.agent}</span>
+          <span className="ml-auto shrink-0 text-ink-3">{p.status}{p.result?.cost != null && p.status === 'passed' ? ` · $${p.result.cost.toFixed(2)}` : ''}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
 import { CsvTable, Markdown } from './Markdown';
 import { ProjectName } from '../ProjectName';
 
@@ -361,6 +382,7 @@ function StageCard({
               )}
               {stage.warning && <p className="flex items-start gap-2 rounded-xl border border-warn/40 bg-warn/10 px-3 py-2 text-[12.5px] text-ink"><TriangleAlert size={14} className="mt-0.5 shrink-0 text-warn" />{stage.warning}</p>}
               {stage.error && <p className="flex items-start gap-2 whitespace-pre-wrap rounded-xl border border-bad/40 bg-bad/10 px-3 py-2 text-[12.5px] text-ink"><CircleAlert size={14} className="mt-0.5 shrink-0 text-bad" />{stage.error}</p>}
+              {stage.parts && stage.parts.length > 0 && <StageParts parts={stage.parts} />}
               {stage.status === 'review' && (
                 <p className="flex items-start gap-2 rounded-xl border border-warn/40 bg-warn/10 px-3 py-2 text-[12.5px] text-ink">
                   <Eye size={14} className="mt-0.5 shrink-0 text-warn" /> The outputs validated. Open and edit any file below, then approve to continue the pipeline.

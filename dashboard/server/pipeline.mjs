@@ -14,7 +14,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, relative, sep } from 'node:path';
+import { basename, join, relative, sep } from 'node:path';
 import { ROOT, buildCatalogue } from './catalogue.mjs';
 import { projectView, secretValues } from './knowledge.mjs';
 import { storeFor } from './store.mjs';
@@ -24,7 +24,7 @@ import { ensureWorkspace, isProjectId, projectIds, workspaceDir } from './worksp
 import { guardHook } from './guard.mjs';
 import { liveBegin, liveEnd } from './live.mjs';
 import { CHECKPOINT_RULES, assessCheckpoint, clearCheckpoint, lastStepsFrom, readCheckpoint, resumeBrief } from './checkpoint.mjs';
-import { labelOf, resolveStage, typeOf, typePrompt, unavailable } from './testing-types.mjs';
+import { TESTING_TYPES, guardOf, isCombined, labelOf, needsAuthorization, planDir, resolveStage, resultsDir, sameTypes, stageParts, typeKeys, typeOf, typePrompt, unavailable } from './testing-types.mjs';
 
 const LOG_KEEP = 500;
 /** Wall-clock limit per stage attempt; a stage that hits it is resumable, like an interrupted one. */
@@ -59,11 +59,15 @@ function staleModules({ runs, kbModules, listFiles, mtime }) {
 
 // ── a project's files, as the stage checks see them ─────────────────────────
 /**
- * Helpers bound to one project's workspace: every path is relative to projects/<id>/. `type` is the
- * run's testing type: for a typed run, `scopeModules` are the knowledge-base modules its stage 3
- * put in scope (qa/03-test-plan/scope.json); for Full Coverage they are all of them, as before.
+ * Helpers bound to one project's workspace: every path is relative to projects/<id>/. `types` are
+ * the run's testing types: for a typed run, `scopeModules` are the knowledge-base modules its stage 3
+ * put in scope (each type's scope.json; a combined run takes every module any type put in scope);
+ * for Full Coverage they are all of them, as before. `only`: one type of a combined run, for checking
+ * the part of a stage that type's agent did.
  */
-function ctx(pid, type = null) {
+function ctx(pid, types = [], only = null) {
+  const keys = typeKeys(types);
+  const combined = isCombined(keys);
   const W = workspaceDir(pid);
   const exists = (p) => existsSync(join(W, p));
   const listFiles = (rel, filter = () => true) => {
@@ -102,28 +106,36 @@ function ctx(pid, type = null) {
     if (!statSync(p).isDirectory()) return statSync(p).mtimeMs;
     return listFiles(rel).reduce((m, f) => Math.max(m, statSync(join(W, f)).mtimeMs), 0);
   };
-  /** scope.json as written by a typed stage 3, or { error }. */
-  const readScope = () => {
-    if (!exists(SCOPE_FILE)) return { error: `${SCOPE_FILE} is missing.` };
+  /** One type's scope.json as its stage 3 wrote it, or { error }. */
+  const readScope = (key) => {
+    const file = scopeFile(keys, key);
+    if (!exists(file)) return { error: `${file} is missing.` };
     try {
-      const s = JSON.parse(read(SCOPE_FILE));
-      if (!Array.isArray(s.modules)) return { error: `${SCOPE_FILE} has no "modules" array.` };
+      const s = JSON.parse(read(file));
+      if (!Array.isArray(s.modules)) return { error: `${file} has no "modules" array.` };
       return s;
     } catch (e) {
-      return { error: `${SCOPE_FILE} does not parse: ${e.message}` };
+      return { error: `${file} does not parse: ${e.message}` };
     }
   };
-  const scopeModules = () => {
-    if (!typeOf(type)) return kbModules();
-    const s = readScope();
-    if (s.error || s.testingType !== type) return kbModules();
-    return kbModules().filter((m) => s.modules.find((x) => x.id === m.id)?.inScope !== false);
+  /** The modules in scope for one type, or (no key) for the types being checked together. */
+  const scopeModules = (key = null) => {
+    const wanted = key ? [key] : only ? [only] : keys;
+    if (!wanted.length) return kbModules();
+    const scopes = wanted.map((k) => [k, readScope(k)]);
+    // a scope file that is missing or broken scopes nothing out: every module, as before
+    if (scopes.some(([k, s]) => s.error || s.testingType !== k)) return kbModules();
+    return kbModules().filter((m) => scopes.some(([, s]) => s.modules.find((x) => x.id === m.id)?.inScope !== false));
   };
-  return { pid, W, type, exists, listFiles, mtime, readKb, kbModules, readScope, scopeModules, read, countRows, typecheck, allRuns: () => storeFor(pid).allRuns(), buildCatalogue: () => buildCatalogue(pid) };
+  return {
+    pid, W, keys, combined, only, checkTypes: only ? [only] : keys,
+    exists, listFiles, mtime, readKb, kbModules, readScope, scopeModules, read, countRows, typecheck, allRuns: () => storeFor(pid).allRuns(), buildCatalogue: () => buildCatalogue(pid),
+  };
 }
 
-const SCOPE_FILE = 'qa/03-test-plan/scope.json';
-const TYPED_ARTIFACTS = new Set(['qa/03-test-plan/ui-inventory.md', 'qa/03-test-plan/rules-matrix.md', 'qa/03-test-plan/attack-surface.md']);
+const scopeFile = (keys, key) => `${planDir(keys, key)}/scope.json`;
+/** A typed run's planning artifacts (the rules matrix lists TC ids too) are not test cases. */
+const TYPED_ARTIFACTS = new Set(Object.values(TESTING_TYPES).map((t) => t.artifact));
 
 /** Every TC row of a plan's case tables, as { id, type } (columns found by header). */
 function planRows(text) {
@@ -145,20 +157,23 @@ function planRows(text) {
 }
 
 /**
- * What a typed stage 3 must add to the plans: scope.json for every module, the type's planning
- * artifact, TC ids with the type prefix and Type values from the type's codes. Null when it holds.
+ * What a typed stage 3 must add to one type's plans: scope.json for every module, the type's
+ * planning artifact, TC ids with the type prefix and Type values from the type's codes. Null when it
+ * holds.
  */
-function typedPlanProblem(c) {
-  const t = typeOf(c.type);
+function typedPlanProblem(c, key) {
+  const t = typeOf(key);
   if (!t) return null;
-  const scope = c.readScope();
+  const dir = planDir(c.keys, key);
+  const file = scopeFile(c.keys, key);
+  const scope = c.readScope(key);
   if (scope.error) return scope.error;
-  if (scope.testingType !== t.key) return `${SCOPE_FILE} says testingType "${scope.testingType}", but this run is ${t.label} ("${t.key}").`;
+  if (scope.testingType !== t.key) return `${file} says testingType "${scope.testingType}", but this ${c.combined ? 'folder is for' : 'run is'} ${t.label} ("${t.key}").`;
   const unlisted = c.kbModules().filter((m) => !scope.modules.some((x) => x.id === m.id)).map((m) => m.id);
-  if (unlisted.length) return `${SCOPE_FILE} does not list these knowledge-base modules (in scope or not, with a reason): ${unlisted.join(', ')}`;
-  if (!c.scopeModules().length) return `${SCOPE_FILE} puts no module in scope.`;
-  if (!c.exists(t.artifact)) return `${t.artifact} is missing.`;
-  const rows = c.scopeModules().flatMap((m) => planRows(c.read(`qa/03-test-plan/${m.id}-test-plan.md`)).map((r) => ({ ...r, module: m.id })));
+  if (unlisted.length) return `${file} does not list these knowledge-base modules (in scope or not, with a reason): ${unlisted.join(', ')}`;
+  if (!c.scopeModules(key).length) return `${file} puts no module in scope.`;
+  if (!c.exists(`${dir}/${t.artifact}`)) return `${dir}/${t.artifact} is missing.`;
+  const rows = c.scopeModules(key).flatMap((m) => planRows(c.read(`${dir}/${m.id}-test-plan.md`)).map((r) => ({ ...r, module: m.id })));
   const badId = rows.filter((r) => !r.id.startsWith(`TC-${t.prefix}-`));
   if (badId.length) return `Test case ids must start with TC-${t.prefix}-: ${badId.slice(0, 6).map((r) => `${r.id} (${r.module})`).join(', ')}${badId.length > 6 ? ` (+${badId.length - 6} more)` : ''}`;
   const badType = rows.filter((r) => !t.code.test(r.type));
@@ -233,24 +248,37 @@ const STAGES = [
     n: 3, name: 'Test Planner Agent', title: 'Create the test plan', agent: 'test-planner', reviewable: true,
     outputs: ['qa/03-test-plan'],
     async check(c) {
-      const { exists, scopeModules, read } = c;
-      // a typed run plans its in-scope modules only, so scope.json comes first
-      if (c.type && c.readScope().error) return c.readScope().error;
-      const missing = scopeModules().filter((m) => !exists(`qa/03-test-plan/${m.id}-test-plan.md`)).map((m) => m.id);
-      if (missing.length) return `No test plan for: ${missing.join(', ')}`;
-      const noTable = scopeModules().filter((m) => !planTable(read(`qa/03-test-plan/${m.id}-test-plan.md`))).map((m) => m.id);
-      if (noTable.length) return `These plans lack the test case table (Test Case ID | TC Created Date | Module | Test Title | Description | Test Steps / Steps to Reproduce | Test Data | Expected Result | Actual Result | Status | Priority ...): ${noTable.join(', ')}`;
-      return typedPlanProblem(c);
+      const { exists, read } = c;
+      const plansProblem = (dir, modules) => {
+        const missing = modules.filter((m) => !exists(`${dir}/${m.id}-test-plan.md`)).map((m) => m.id);
+        if (missing.length) return `No test plan in ${dir}/ for: ${missing.join(', ')}`;
+        const noTable = modules.filter((m) => !planTable(read(`${dir}/${m.id}-test-plan.md`))).map((m) => m.id);
+        if (noTable.length) return `These plans in ${dir}/ lack the test case table (Test Case ID | TC Created Date | Module | Test Title | Description | Test Steps / Steps to Reproduce | Test Data | Expected Result | Actual Result | Status | Priority ...): ${noTable.join(', ')}`;
+        return null;
+      };
+      if (!c.keys.length) return plansProblem('qa/03-test-plan', c.kbModules());
+      // each type plans its in-scope modules only, in its own folder, so its scope.json comes first
+      for (const key of c.checkTypes) {
+        const label = c.combined ? `${typeOf(key).label}: ` : '';
+        const scope = c.readScope(key);
+        const problem = scope.error ?? plansProblem(planDir(c.keys, key), c.scopeModules(key)) ?? typedPlanProblem(c, key);
+        if (problem) return `${label}${problem}`;
+      }
+      return null;
     },
-    // a typed run's planning artifacts (the rules matrix lists TC ids too) are not test cases
-    counts: ({ listFiles, countRows }) => ({ plans: listFiles('qa/03-test-plan', (f) => f.endsWith('-test-plan.md')).length, cases: listFiles('qa/03-test-plan', (f) => f.endsWith('.md') && !TYPED_ARTIFACTS.has(f)).reduce((n, f) => n + countRows(f, /^\|\s*TC-/), 0) }),
+    counts: ({ listFiles, countRows }) => ({ plans: listFiles('qa/03-test-plan', (f) => f.endsWith('-test-plan.md')).length, cases: listFiles('qa/03-test-plan', (f) => f.endsWith('.md') && !TYPED_ARTIFACTS.has(basename(f))).reduce((n, f) => n + countRows(f, /^\|\s*TC-/), 0) }),
   },
   {
     n: 4, name: 'Human-Like Testing Heuristics', title: 'Perform exploratory testing', agent: 'exploratory-tester', reviewable: true,
     outputs: ['qa/04-exploratory'],
-    async check({ listFiles, exists }) {
-      if (!listFiles('qa/04-exploratory', (f) => f.endsWith('-results.md')).length) return 'No results file (qa/04-exploratory/<module>-results.md) was written.';
-      return exists('qa/04-exploratory/summary.md') ? null : 'qa/04-exploratory/summary.md is missing.';
+    async check({ listFiles, exists, keys, combined, checkTypes }) {
+      // a combined run: every type's tester writes its own folder
+      const dirs = combined ? checkTypes.map((k) => [resultsDir(keys, k), `${typeOf(k).label}: `]) : [['qa/04-exploratory', '']];
+      for (const [dir, label] of dirs) {
+        if (!listFiles(dir, (f) => f.endsWith('-results.md')).length) return `${label}No results file (${dir}/<module>-results.md) was written.`;
+        if (!exists(`${dir}/summary.md`)) return `${label}${dir}/summary.md is missing.`;
+      }
+      return null;
     },
     counts: ({ listFiles, read }) => {
       // the Status column is found by its header, so any column order counts the same
@@ -361,19 +389,29 @@ const REVIEW_AFTER = new Set(STAGES.filter((s) => s.reviewable).map((s) => s.n))
 const stateFile = (id) => join(workspaceDir(id), 'pipeline.json');
 const logFile = (id, n, attempt) => join(workspaceDir(id), 'logs', `stage-${n}-attempt-${attempt}.jsonl`);
 
-function freshState(id, testingType = null) {
+function freshState(id, testingTypes = []) {
   return {
-    projectId: id, status: 'idle', pauseForReview: false, startedAt: null, endedAt: null, current: null, engine: null, testingType,
+    projectId: id, status: 'idle', pauseForReview: false, startedAt: null, endedAt: null, current: null, engine: null, testingTypes,
     stages: STAGES.map((s) => ({ n: s.n, status: 'waiting', attempt: 0, startedAt: null, endedAt: null, error: null, warning: null, counts: {}, files: [], result: null })),
   };
 }
 export function loadState(id) {
   if (!isProjectId(id)) return null;
+  let state;
   try {
-    return JSON.parse(readFileSync(stateFile(id), 'utf8'));
+    state = JSON.parse(readFileSync(stateFile(id), 'utf8'));
   } catch {
     return freshState(id);
   }
+  // a run saved before combined runs holds one `testingType`: the list it means
+  const { testingType, ...rest } = state;
+  return { ...rest, testingTypes: typeKeys(state.testingTypes ?? testingType) };
+}
+
+/** A stage's checkpoints: its own, and each type's when a combined run split it into parts. */
+function clearStageCheckpoints(W, n) {
+  clearCheckpoint(W, n);
+  for (const key of Object.keys(TESTING_TYPES)) clearCheckpoint(W, `${n}-${key}`);
 }
 function saveState(state) {
   mkdirSync(workspaceDir(state.projectId), { recursive: true });
@@ -390,24 +428,24 @@ function publish(state) {
   emit({ type: 'pipeline', pipeline: view(state) });
 }
 
-/** A stage's definition as this run sees it (a testing type swaps the agents of stages 3 and 4). */
-const stageOf = (state, n) => resolveStage(STAGES[n - 1], state?.testingType ?? null);
+/** A stage's definition as this run sees it (testing types swap the agents of stages 3 and 4). */
+const stageOf = (state, n) => resolveStage(STAGES[n - 1], state?.testingTypes);
 
 /**
  * The state plus each stage's static description, for the page. Before a run has started, the
- * project's testing type decides the agents shown. `pendingTestingType`: the project's type, when
- * it was changed after this run started (Start offers the switch).
+ * project's testing types decide the agents shown. `pendingTestingType`: the project's types, when
+ * they were changed after this run started (Start offers the switch).
  */
 export function view(state) {
   if (!state) return null;
   const started = state.stages.some((s) => s.status !== 'waiting');
-  const wanted = projectView(state.projectId)?.testingType ?? null;
-  const testingType = started ? (state.testingType ?? null) : wanted;
-  const typed = { ...state, testingType };
+  const wanted = projectView(state.projectId)?.testingTypes ?? [];
+  const testingTypes = started ? typeKeys(state.testingTypes) : wanted;
+  const typed = { ...state, testingTypes };
   return {
     ...typed,
-    testingTypeLabel: labelOf(testingType),
-    pendingTestingType: started && wanted !== testingType ? { key: wanted, label: labelOf(wanted) } : null,
+    testingTypeLabel: labelOf(testingTypes),
+    pendingTestingType: started && !sameTypes(wanted, testingTypes) ? { keys: wanted, label: labelOf(wanted) } : null,
     claude: claudeConnection(),
     stages: state.stages.map((s) => ({ ...s, ...pick(stageOf(typed, s.n)) })),
   };
@@ -457,6 +495,8 @@ function recoverProject(id) {
       const endedAt = Date.now();
       const error = 'Interrupted: the TestNova server stopped while this stage was running. Retry resumes from the checkpoint; completed work is kept.';
       Object.assign(s, { status: 'failed', endedAt, error, resumable: true, interrupted: true });
+      // the part of a combined stage that was running resumes too
+      for (const p of s.parts ?? []) if (p.status === 'running') Object.assign(p, { status: 'failed', error, endedAt });
       s.history = [...(s.history ?? []), { attempt: s.attempt, status: 'failed', resumed: Boolean(s.resumed), startedAt: s.startedAt, endedAt, error, cost: null, sessionId: s.sessionId ?? null }].slice(-20);
       changed = true;
     }
@@ -513,21 +553,26 @@ function agentDefinition(name) {
 }
 
 /** The authorization record a Security run's every stage works under (pipeline rules §1). */
-function authorizationLine(testingType, authorization) {
-  if (!typeOf(testingType)?.requiresAuthorization) return '';
+function authorizationLine(testingTypes, authorization) {
+  if (!needsAuthorization(testingTypes)) return '';
   if (!authorization) return 'Authorization record: NONE. Do passive analysis only; every active check is Blocked — no authorization recorded.';
   return `Authorization record: confirmed by ${authorization.by} on ${authorization.at}${authorization.reference ? `, reference "${authorization.reference}"` : ''}, for the ${authorization.environment} environment. In-scope origin: ${authorization.scope} only; never contact another host.`;
 }
 
-function stagePrompt(stageDef, project, apiBase, testingType = null, authorization = null) {
+/**
+ * A stage's prompt. `stageDef.part` (a type key) when it is one type's agent of a combined stage 3
+ * or 4: then the prompt, the modules, the checkpoint and the outputs are that type's.
+ */
+function stagePrompt(stageDef, project, apiBase, testingTypes = [], authorization = null) {
+  const part = stageDef.part ?? null;
   // from stage 4 on, a typed run names only the modules its stage 3 put in scope
-  const kb = stageDef.n >= 4 ? ctx(project.id, testingType).scopeModules() : ctx(project.id).kbModules();
+  const kb = stageDef.n >= 4 ? ctx(project.id, testingTypes, part).scopeModules() : ctx(project.id).kbModules();
   const q = `?project=${encodeURIComponent(project.id)}`;
   return [
     `You are running stage ${stageDef.n} of the TestNova AI Pipeline: ${stageDef.name} — ${stageDef.title}.`,
     `Project: "${project.name}" (id ${project.id}), ${project.url}, environment ${project.environment}, browsers ${project.browsers.join(', ')}.`,
-    typePrompt(testingType, stageDef.n),
-    authorizationLine(testingType, authorization),
+    typePrompt(testingTypes, stageDef.n, part),
+    authorizationLine(testingTypes, authorization),
     'Your working directory is this project\'s own workspace. Every path in your instructions is relative to it: where they say `projects/<id>/project.json` or `projects/<id>/knowledge/`, read `project.json` and `knowledge/` here. Write every output inside this directory (qa/, tests/, src/) and never read or change files of another project.',
     'Project file: project.json. Knowledge sources: knowledge/ (sources.json, extracted/, links.json, links/, notes.md). Pipeline rules: prompts/master-prompt.md.',
     `Roles: ${project.roles.map((r) => `${r.name} (this workspace's .env: ${r.key ? `TEST_${r.key.toUpperCase()}_USERNAME/_PASSWORD` : 'TEST_USERNAME/TEST_PASSWORD'})`).join('; ')}.`,
@@ -538,7 +583,7 @@ function stagePrompt(stageDef, project, apiBase, testingType = null, authorizati
     `Tools you may use: ${agentDefinition(stageDef.agent).tools.join(', ')}. Any other tool is refused. If a call is refused, do not give up: do the same thing with a permitted tool (for example Bash instead of PowerShell, or the reverse). Record a blocker only when no permitted tool can do it.`,
     'Never write a credential value into any file or message.',
     'Process safety: you run inside the TestNova server\'s process tree. Never stop processes by name or all at once (no `Get-Process node | Stop-Process`, `taskkill /IM`, `pkill`, `killall`, `kill-port`): that kills the server and this stage with it. Stop only a process you started, by its PID. Never run commands in the background and never sleep-wait; run tests in the foreground and bounded (`--global-timeout`, `--max-failures`, `--retries=0`). These rules are enforced: a refused command comes back with the reason.',
-    CHECKPOINT_RULES(stageDef.n),
+    CHECKPOINT_RULES(part ? `${stageDef.n}-${part}` : stageDef.n),
     `Write your outputs under: ${stageDef.outputs.join(', ')}. Finish with a short summary of the files you wrote and the key counts.`,
   ].filter(Boolean).join('\n\n');
 }
@@ -561,14 +606,15 @@ async function runWithSdk(state, stageDef, project, apiBase, abort, opts = {}) {
   }
 }
 
-async function runSdkStage(state, stageDef, project, apiBase, abort, { prompt, resumeSession, liveConfig } = {}) {
+async function runSdkStage(state, stageDef, project, apiBase, abort, { prompt, resumeSession, liveConfig, holder } = {}) {
   const { query } = await import('@anthropic-ai/claude-agent-sdk');
   const W = workspaceDir(state.projectId);
   const def = agentDefinition(stageDef.agent);
-  const stage = state.stages[stageDef.n - 1];
+  // where the session id is kept: the stage, or the part of a combined stage being run
+  const stage = holder ?? state.stages[stageDef.n - 1];
   const headless = process.env.TESTNOVA_HEADED === '1' ? [] : ['--headless'];
   const q = query({
-    prompt: prompt ?? stagePrompt(stageDef, project, apiBase, state.testingType ?? null, state.authorization),
+    prompt: prompt ?? stagePrompt(stageDef, project, apiBase, state.testingTypes, state.authorization),
     options: {
       cwd: W,
       abortController: abort,
@@ -584,7 +630,7 @@ async function runSdkStage(state, stageDef, project, apiBase, abort, { prompt, r
       // no unbounded test runs.
       // A Security run's shell commands also pass the security guard (no scanners, installs or raw
       // network tools aimed at other hosts).
-      hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell', hooks: [guardHook(PROTECTED_PIDS(), typeOf(state.testingType)?.guard ?? null)] }] },
+      hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell', hooks: [guardHook(PROTECTED_PIDS(), guardOf(state.testingTypes))] }] },
       // Only the MCP servers below: never the user's own servers or claude.ai cloud connectors
       // (Drive, Docs…), which have no place in an unattended test pipeline.
       strictMcpConfig: true,
@@ -637,19 +683,19 @@ async function runSdkStage(state, stageDef, project, apiBase, abort, { prompt, r
 }
 
 /** Fallback: `claude -p … --output-format stream-json`, when the SDK cannot be loaded. */
-function runWithCli(state, stageDef, project, apiBase, abort, { prompt, resumeSession } = {}) {
+function runWithCli(state, stageDef, project, apiBase, abort, { prompt, resumeSession, holder } = {}) {
   const def = agentDefinition(stageDef.agent);
-  const stage = state.stages[stageDef.n - 1];
+  const stage = holder ?? state.stages[stageDef.n - 1];
   const guard = join(ROOT, 'dashboard', 'server', 'guard.mjs');
   // a file rather than inline JSON: quotes do not survive the Windows shell
   const settingsFile = join(workspaceDir(state.projectId), 'logs', 'agent-settings.json');
   mkdirSync(join(workspaceDir(state.projectId), 'logs'), { recursive: true });
   writeFileSync(settingsFile, JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: `"${process.execPath}" "${guard}"` }] }] } }, null, 1));
   return new Promise((resolve, reject) => {
-    const args = ['-p', prompt ?? stagePrompt(stageDef, project, apiBase, state.testingType ?? null, state.authorization), '--output-format', 'stream-json', '--verbose', '--append-system-prompt', def.body, '--allowedTools', def.tools.join(','), '--disallowedTools', DISALLOWED_TOOLS.join(','), '--permission-mode', 'dontAsk', '--settings', settingsFile];
+    const args = ['-p', prompt ?? stagePrompt(stageDef, project, apiBase, state.testingTypes, state.authorization), '--output-format', 'stream-json', '--verbose', '--append-system-prompt', def.body, '--allowedTools', def.tools.join(','), '--disallowedTools', DISALLOWED_TOOLS.join(','), '--permission-mode', 'dontAsk', '--settings', settingsFile];
     if (resumeSession) args.push('--resume', resumeSession);
     if (def.model) args.push('--model', def.model);
-    const env = { ...process.env, TESTNOVA_PROTECT_PIDS: PROTECTED_PIDS().join(','), TESTNOVA_GUARD_MODE: typeOf(state.testingType)?.guard ?? '', CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' };
+    const env = { ...process.env, TESTNOVA_PROTECT_PIDS: PROTECTED_PIDS().join(','), TESTNOVA_GUARD_MODE: guardOf(state.testingTypes) ?? '', CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' };
     const child = spawn(process.env.TESTNOVA_CLAUDE_CLI ?? 'claude', args, { cwd: workspaceDir(state.projectId), shell: process.platform === 'win32', signal: abort.signal, env });
     let buf = '';
     let result = null;
@@ -763,18 +809,104 @@ function sessionExists(W, sessionId) {
 /** Statuses after which a stage resumes on its next run (rather than starting over). */
 const RESUMABLE = new Set(['failed', 'stopped', 'running']);
 
+/**
+ * A combined run's stage 3 or 4: each type's agent in turn, each with its own prompt, folder,
+ * checkpoint (qa/checkpoints/stage-<n>-<type>.json) and session, recorded in `stage.parts`. On a
+ * resume a part that passed is skipped while its outputs still validate, and the part that stopped
+ * resumes from its own checkpoint and session. The first part that fails fails the stage.
+ */
+async function runParts(state, n, parts, { project, apiBase, abort, run, resuming }) {
+  const stage = state.stages[n - 1];
+  const W = workspaceDir(state.projectId);
+  const base = STAGES[n - 1];
+  const total = { cost: 0, turns: 0, summary: [] };
+  for (const [i, p] of parts.entries()) {
+    const rec = stage.parts.find((x) => x.key === p.key);
+    const label = typeOf(p.key).label;
+    const head = `Part ${i + 1} of ${parts.length}: ${label} (agent ${p.agent})`;
+    const pc = ctx(state.projectId, state.testingTypes, p.key);
+    const cpKey = `${n}-${p.key}`;
+    const def = { ...base, ...p, part: p.key, outputs: [n === 3 ? planDir(state.testingTypes, p.key) : resultsDir(state.testingTypes, p.key)] };
+    const check = () => base.check(pc, stage, project);
+
+    if (rec.status === 'passed') {
+      const problem = await check();
+      if (!problem) {
+        log(state, n, { kind: 'system', text: `${head}: already done, and its outputs still validate. Skipping it.` });
+        continue;
+      }
+      log(state, n, { kind: 'system', text: `${head}: done before, but its outputs no longer validate (${problem}). Running it again.` });
+      rec.status = 'failed';
+      rec.error = `Outputs no longer validate: ${problem}`;
+    }
+
+    let opts = { holder: rec };
+    if (resuming && rec.status !== 'waiting') {
+      const cp = readCheckpoint(W, cpKey);
+      const assessed = assessCheckpoint(W, cp);
+      const problem = await check();
+      if (assessed?.allDone && !problem) {
+        Object.assign(rec, { status: 'passed', error: null, endedAt: Date.now() });
+        log(state, n, { kind: 'system', text: `${head}: checkpoint complete and the outputs validate. Passing it without running the agent again.` });
+        publish(state);
+        continue;
+      }
+      const withSession = sessionExists(W, rec.sessionId);
+      const facts = { n: cpKey, attempt: stage.attempt, budgetMin: Math.round(STAGE_TIMEOUT_MS / 60_000), prevError: rec.error, cp, assessed, files: outputDetails(pc, def), problem, lastSteps: lastStepsFrom(logFile(state.projectId, n, stage.attempt - 1)) };
+      const fresh = `${stagePrompt(def, project, apiBase, state.testingTypes, state.authorization)}\n\n${resumeBrief({ ...facts, sessionResumed: false })}`;
+      log(state, n, { kind: 'system', text: `${head} — resuming: ${assessed ? `checkpoint ${assessed.done.length} done, ${assessed.inProgress.length} in progress, ${assessed.pending.length} pending` : 'no checkpoint; the files on disk are the record'}; ${withSession ? `restoring session ${rec.sessionId.slice(0, 8)}` : 'new session with a resume brief'}.` });
+      opts = withSession ? { holder: rec, prompt: resumeBrief({ ...facts, sessionResumed: true }), resumeSession: rec.sessionId, fallbackPrompt: fresh } : { holder: rec, prompt: fresh };
+    } else {
+      clearCheckpoint(W, cpKey);
+      rec.sessionId = null;
+      log(state, n, { kind: 'system', text: head });
+    }
+
+    Object.assign(rec, { status: 'running', error: null, startedAt: Date.now(), endedAt: null });
+    publish(state);
+    try {
+      let result;
+      try {
+        result = await run(state, def, project, apiBase, abort, opts);
+      } catch (e) {
+        if (!opts.resumeSession || abort.signal.aborted) throw e;
+        log(state, n, { kind: 'system', text: `Could not continue the saved session of ${label} (${redact(e.message).slice(0, 200)}). Continuing in a new session with the resume brief.` });
+        result = await run(state, def, project, apiBase, abort, { holder: rec, prompt: opts.fallbackPrompt });
+      }
+      const problem = await check();
+      if (problem) throw new Error(`Outputs did not validate: ${problem}`);
+      Object.assign(rec, { status: 'passed', result, endedAt: Date.now() });
+      log(state, n, { kind: 'system', text: `${head}: outputs validated.` });
+      total.cost += result.cost ?? 0;
+      total.turns += result.turns ?? 0;
+      total.summary.push(`${label}: ${result.summary}`);
+    } catch (e) {
+      Object.assign(rec, { status: abort.signal.aborted ? 'stopped' : 'failed', error: redact(e.message).slice(0, 2000), endedAt: Date.now() });
+      throw e;
+    } finally {
+      publish(state);
+    }
+  }
+  return { cost: total.cost, turns: total.turns, summary: total.summary.join('\n\n').slice(0, 2000) || 'Every part was already done and its outputs validate.' };
+}
+
 async function runStage(state, n, apiBase) {
   const def = stageOf(state, n);
   const stage = state.stages[n - 1];
   const project = projectView(state.projectId);
-  const c = ctx(state.projectId, state.testingType ?? null);
+  const c = ctx(state.projectId, state.testingTypes);
+  const parts = stageParts(state.testingTypes, n);
   ensureWorkspace(state.projectId); // the framework copy, and a fresh master prompt
   const resuming = Boolean(stage.resumable && stage.attempt > 0);
   const prev = { attempt: stage.attempt, error: stage.error, sessionId: stage.sessionId };
   if (!resuming) {
-    clearCheckpoint(c.W, n); // a fresh run must not pick up an earlier run's progress
+    clearStageCheckpoints(c.W, n); // a fresh run must not pick up an earlier run's progress
     stage.sessionId = null;
   }
+  // a combined stage's parts: kept on a resume (so done parts are skipped), new otherwise
+  const sameParts = Array.isArray(stage.parts) && stage.parts.map((p) => p.key).join() === parts.map((p) => p.key).join();
+  if (!parts.length) stage.parts = null;
+  else if (!resuming || !sameParts) stage.parts = parts.map((p) => ({ key: p.key, agent: p.agent, status: 'waiting', sessionId: null, error: null, result: null, startedAt: null, endedAt: null }));
   // `since`: when this stage's work began, across resumed attempts (stage 6 counts runs from it)
   stage.since = resuming ? (stage.since ?? stage.startedAt) : Date.now();
   Object.assign(stage, { status: 'running', attempt: stage.attempt + 1, startedAt: Date.now(), endedAt: null, error: null, warning: null, result: null, resumable: false, interrupted: false, resumed: resuming });
@@ -791,11 +923,15 @@ async function runStage(state, n, apiBase) {
   try {
     state.engine = await engine();
     const run = state.engine === 'sdk' ? runWithSdk : runWithCli;
-    log(state, n, { kind: 'system', text: `Stage ${n} (${def.name}) attempt ${stage.attempt} via ${state.engine === 'sdk' ? 'Claude Agent SDK' : 'claude CLI'}${resuming ? ` — resuming attempt ${prev.attempt}` : ''} · ${labelOf(state.testingType ?? null)} · agent ${def.agent}` });
+    log(state, n, { kind: 'system', text: `Stage ${n} (${def.name}) attempt ${stage.attempt} via ${state.engine === 'sdk' ? 'Claude Agent SDK' : 'claude CLI'}${resuming ? ` — resuming attempt ${prev.attempt}` : ''} · ${labelOf(state.testingTypes)} · agent ${def.agent}` });
 
     let skipAgent = false;
     let opts = {};
-    if (resuming) {
+    if (parts.length) {
+      // a combined run: one agent per testing type, in turn
+      skipAgent = true;
+      stage.result = await runParts(state, n, parts, { project, apiBase, abort, run, resuming });
+    } else if (resuming) {
       const cp = readCheckpoint(c.W, n);
       const assessed = assessCheckpoint(c.W, cp);
       const problem = await def.check(c, stage, project);
@@ -806,7 +942,7 @@ async function runStage(state, n, apiBase) {
       } else {
         const withSession = sessionExists(c.W, prev.sessionId);
         const facts = { n, attempt: stage.attempt, budgetMin: Math.round(STAGE_TIMEOUT_MS / 60_000), prevError: prev.error, cp, assessed, files: outputDetails(c, def), problem, lastSteps: lastStepsFrom(logFile(state.projectId, n, prev.attempt)) };
-        const fresh = `${stagePrompt(def, project, apiBase, state.testingType ?? null, state.authorization)}\n\n${resumeBrief({ ...facts, sessionResumed: false })}`;
+        const fresh = `${stagePrompt(def, project, apiBase, state.testingTypes, state.authorization)}\n\n${resumeBrief({ ...facts, sessionResumed: false })}`;
         log(state, n, { kind: 'system', text: `Resume: ${assessed ? `checkpoint ${assessed.done.length} done, ${assessed.inProgress.length} in progress, ${assessed.pending.length} pending` : cp?.error ? `checkpoint unreadable (${cp.error})` : 'no checkpoint; the files on disk are the record'}; outputs ${problem ? 'do not validate yet' : 'validate'}; ${withSession ? `restoring session ${prev.sessionId.slice(0, 8)}` : 'new session with a resume brief'}.` });
         opts = withSession ? { prompt: resumeBrief({ ...facts, sessionResumed: true }), resumeSession: prev.sessionId, fallbackPrompt: fresh } : { prompt: fresh };
       }
@@ -862,7 +998,7 @@ async function revalidate(state, n) {
   const placeholder = { state, abort: new AbortController(), n };
   running.set(state.projectId, placeholder);
   try {
-    return await def.check(ctx(state.projectId, state.testingType ?? null), state.stages[n - 1], projectView(state.projectId));
+    return await def.check(ctx(state.projectId, state.testingTypes), state.stages[n - 1], projectView(state.projectId));
   } catch (e) {
     return e.message;
   } finally {
@@ -890,8 +1026,8 @@ async function drive(state, from, apiBase) {
       // the stages after it were built on these outputs: they run again too
       for (const later of state.stages.slice(n)) {
         if (later.status === 'waiting') continue;
-        Object.assign(later, { status: 'waiting', error: null, warning: null, resumable: false, sessionId: null });
-        clearCheckpoint(workspaceDir(state.projectId), later.n);
+        Object.assign(later, { status: 'waiting', error: null, warning: null, resumable: false, sessionId: null, parts: null });
+        clearStageCheckpoints(workspaceDir(state.projectId), later.n);
       }
       publish(state);
     }
@@ -976,20 +1112,20 @@ export function followForeignRuns() {
 export const PRODUCTION_ENV = /\b(prod|production|live)\b/i;
 
 /**
- * The project's testing type, checked for this run: it must be available, and Security Testing
- * needs a non-production environment and the operator's authorization (recorded on the run).
+ * The project's testing types, checked for this run: each must be available, and Security Testing
+ * (alone or combined) needs a non-production environment and the operator's authorization
+ * (recorded on the run).
  */
 function typeForRun(id, state, { securityAuthorization, actor } = {}) {
   const project = projectView(id);
-  const type = project?.testingType ?? null;
-  const why = unavailable(type);
+  const types = project?.testingTypes ?? [];
+  const why = unavailable(types);
   if (why) throw failure(why);
-  // a run started under one type stays that type; startPipeline switches it first when confirmed
-  if (state.stages.some((s) => s.status !== 'waiting') && (state.testingType ?? null) !== type) {
-    throw failure(`This pipeline ran as ${labelOf(state.testingType ?? null)}, but the project is now ${labelOf(type)}. Start the pipeline from the Setup screen or the AI Pipeline page to switch it.`);
+  // a run started under some types stays under them; startPipeline switches it first when confirmed
+  if (state.stages.some((s) => s.status !== 'waiting') && !sameTypes(state.testingTypes, types)) {
+    throw failure(`This pipeline ran as ${labelOf(state.testingTypes)}, but the project is now ${labelOf(types)}. Start the pipeline from the Setup screen or the AI Pipeline page to switch it.`);
   }
-  const t = typeOf(type);
-  if (t?.requiresAuthorization) {
+  if (needsAuthorization(types)) {
     if (PRODUCTION_ENV.test(project.environment ?? '')) {
       throw failure(`Security Testing never runs against a production environment, and this project's environment is "${project.environment}". Use a QA, UAT or staging environment.`);
     }
@@ -1012,21 +1148,22 @@ function typeForRun(id, state, { securityAuthorization, actor } = {}) {
       };
     }
   }
-  return type;
+  return types;
 }
 
-/** The outputs of stages 3–6 that belong to one testing type (stage 7/8 reports and the defect register stay). */
+/** The outputs of stages 3–6 that belong to the run's testing types (stage 7/8 reports and the defect register stay). */
 const TYPED_OUTPUTS = [['qa/03-test-plan', '03-test-plan'], ['qa/04-exploratory', '04-exploratory'], ['qa/05-healing', '05-healing'], ['tests/e2e', 'tests-e2e']];
 
 /**
- * Move one testing type's plans, results, healing log and specs to qa/archive/<type>-<time>/ (outside
- * tests/, so Playwright never lists them). The knowledge base, page objects, executions and the
- * defect register are kept. Returns the archive path, or null when there was nothing to move.
+ * Move the plans, results, healing log and specs of a run's testing types to
+ * qa/archive/<types>-<time>/ (outside tests/, so Playwright never lists them). The knowledge base,
+ * page objects, executions and the defect register are kept. Returns the archive path, or null when
+ * there was nothing to move.
  */
-function archiveTypedOutputs(id, fromType) {
+function archiveTypedOutputs(id, fromTypes) {
   const W = workspaceDir(id);
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-');
-  const rel = `qa/archive/${fromType ?? 'full-coverage'}-${stamp}`;
+  const rel = `qa/archive/${typeKeys(fromTypes).join('-') || 'full-coverage'}-${stamp}`;
   let moved = 0;
   for (const [from, to] of TYPED_OUTPUTS) {
     const src = join(W, from);
@@ -1045,15 +1182,15 @@ function archiveTypedOutputs(id, fromType) {
   return moved ? rel : null;
 }
 
-/** Switch a run to another testing type: stages 1–2 are kept, stages 3–8 run again for the new type. */
+/** Switch a run to other testing types: stages 1–2 are kept, stages 3–8 run again for the new types. */
 function switchTestingType(state, wanted) {
-  const from = state.testingType ?? null;
+  const from = typeKeys(state.testingTypes);
   const archive = archiveTypedOutputs(state.projectId, from);
   for (const s of state.stages.slice(2)) {
-    Object.assign(s, { status: 'waiting', error: null, warning: null, resumable: false, sessionId: null, counts: {}, files: [], result: null });
-    clearCheckpoint(workspaceDir(state.projectId), s.n);
+    Object.assign(s, { status: 'waiting', error: null, warning: null, resumable: false, sessionId: null, parts: null, counts: {}, files: [], result: null });
+    clearStageCheckpoints(workspaceDir(state.projectId), s.n);
   }
-  state.testingType = wanted;
+  state.testingTypes = wanted;
   state.authorization = null; // a Security authorization belongs to the run it was given for
   state.switches = [...(state.switches ?? []), { at: Date.now(), from, to: wanted, archive }].slice(-20);
   Object.assign(state, { status: 'idle', current: null, endedAt: null });
@@ -1066,18 +1203,18 @@ export function startPipeline(id, { pauseForReview, switchTestingType: confirmSw
   requireClaude();
   const state = loadState(id);
   if (typeof pauseForReview === 'boolean') state.pauseForReview = pauseForReview;
-  const wanted = projectView(id)?.testingType ?? null;
-  if (state.stages.some((s) => s.status !== 'waiting') && (state.testingType ?? null) !== wanted) {
-    // The project's testing type was changed after this pipeline ran: the switch re-runs stages
-    // 3–8 for the new type, so the user confirms it first.
+  const wanted = projectView(id)?.testingTypes ?? [];
+  if (state.stages.some((s) => s.status !== 'waiting') && !sameTypes(state.testingTypes, wanted)) {
+    // The project's testing types were changed after this pipeline ran: the switch re-runs stages
+    // 3–8 for the new types, so the user confirms it first.
     if (confirmSwitch !== true) {
-      throw Object.assign(failure(`This pipeline ran as ${labelOf(state.testingType ?? null)}, and the project is now ${labelOf(wanted)}. Starting switches it: stages 3–8 run again for ${labelOf(wanted)}, their current outputs move to qa/archive/, and the knowledge base, executions and defect register are kept.`), { code: 'TESTING_TYPE_CHANGED', detail: { from: state.testingType ?? null, to: wanted } });
+      throw Object.assign(failure(`This pipeline ran as ${labelOf(state.testingTypes)}, and the project is now ${labelOf(wanted)}. Starting switches it: stages 3–8 run again for ${labelOf(wanted)}, their current outputs move to qa/archive/, and the knowledge base, executions and defect register are kept.`), { code: 'TESTING_TYPE_CHANGED', detail: { from: typeKeys(state.testingTypes), to: wanted } });
     }
-    // everything the new type needs (availability, environment, authorization) is checked before
+    // everything the new types need (availability, environment, authorization) is checked before
     // anything is archived
     typeForRun(id, freshState(id), { securityAuthorization, actor });
     switchTestingType(state, wanted);
-    state.testingType = typeForRun(id, state, { securityAuthorization, actor });
+    state.testingTypes = typeForRun(id, state, { securityAuthorization, actor });
     // With review on, the switched run stops at the knowledge-base review before stage 3, so the
     // modules for the new type can be chosen there (stage 2 already passed and would be skipped).
     const kb = state.stages[1];
@@ -1087,7 +1224,7 @@ export function startPipeline(id, { pauseForReview, switchTestingType: confirmSw
       publish(state);
       return view(state);
     }
-  } else state.testingType = typeForRun(id, state, { securityAuthorization, actor });
+  } else state.testingTypes = typeForRun(id, state, { securityAuthorization, actor });
   // Even when every stage shows "passed", Start re-validates them all: a stage that passed on a
   // weaker check (or whose files were removed since) resumes; if all still hold, the run completes
   // at once without running any agent.
@@ -1106,17 +1243,17 @@ export function restartPipeline(id, opts, apiBase) {
   const prev = loadState(id);
   // a restart is a new run: a fresh authorization for Security Testing
   const state = freshState(id);
-  state.testingType = typeForRun(id, state, opts ?? {});
-  // a restart under another type must not leave the old type's plans and specs mixed in
-  if ((prev.testingType ?? null) !== state.testingType && prev.stages.slice(2).some((s) => s.status !== 'waiting')) {
-    const archive = archiveTypedOutputs(id, prev.testingType ?? null);
-    if (archive) state.switches = [...(prev.switches ?? []), { at: Date.now(), from: prev.testingType ?? null, to: state.testingType, archive }].slice(-20);
+  state.testingTypes = typeForRun(id, state, opts ?? {});
+  // a restart under other types must not leave the old types' plans and specs mixed in
+  if (!sameTypes(prev.testingTypes, state.testingTypes) && prev.stages.slice(2).some((s) => s.status !== 'waiting')) {
+    const archive = archiveTypedOutputs(id, prev.testingTypes);
+    if (archive) state.switches = [...(prev.switches ?? []), { at: Date.now(), from: typeKeys(prev.testingTypes), to: state.testingTypes, archive }].slice(-20);
   }
   state.pauseForReview = typeof opts?.pauseForReview === 'boolean' ? opts.pauseForReview : prev.pauseForReview;
   for (const s of state.stages) {
     s.attempt = prev.stages[s.n - 1]?.attempt ?? 0; // keep attempt numbers unique for logs
     s.history = prev.stages[s.n - 1]?.history ?? [];
-    clearCheckpoint(workspaceDir(id), s.n); // a restart is a fresh run: no resuming
+    clearStageCheckpoints(workspaceDir(id), s.n); // a restart is a fresh run: no resuming
   }
   drive(state, 1, apiBase).catch((e) => console.error('pipeline', e));
   return view(state);
@@ -1144,8 +1281,8 @@ export function retryStage(id, n, apiBase, { fresh = false } = {}) {
   for (const later of state.stages.slice(n - 1)) {
     if (later.n > n) {
       // a retried stage invalidates everything after it, including their progress records
-      Object.assign(later, { resumable: false, sessionId: null });
-      clearCheckpoint(W, later.n);
+      Object.assign(later, { resumable: false, sessionId: null, parts: null });
+      clearStageCheckpoints(W, later.n);
     }
     if (later.status !== 'waiting') Object.assign(later, { status: 'waiting', warning: null, ...(later.n > n || !s.resumable ? { error: null } : {}) });
   }

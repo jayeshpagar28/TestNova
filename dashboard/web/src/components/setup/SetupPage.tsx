@@ -10,7 +10,7 @@ import { EASE_OUT } from '../../theme';
 import { goDashboard, goPipeline, goSetup } from '../../lib/router';
 import { selectProject } from '../../data/projects';
 import { ProjectList } from './ProjectList';
-import { ApiError, BROWSERS, fmtSize, pipelineApi, setupApi, useProject, type Browser, type Project, type Source, type TestingType, type TestingTypeOption } from '../../data/setup';
+import { ApiError, BROWSERS, fmtSize, pipelineApi, setupApi, typesLabel, useProject, type Browser, type Project, type Source, type TestingType, type TestingTypeKey } from '../../data/setup';
 
 const ACCEPT = '.pdf,.docx,.xlsx,.csv,.md,.txt,.png,.jpg,.jpeg,.gif,.webp';
 
@@ -22,7 +22,9 @@ const TESTING_TYPE_INFO: Record<string, { icon: LucideIcon; text: string }> = {
   security: { icon: ShieldAlert, text: 'Safe, non-destructive OWASP Top 10:2025 checks of this application only, on a non-production environment you are authorized to test.' },
 };
 const typeInfo = (key: TestingType) => TESTING_TYPE_INFO[key ?? 'full'];
-const typeLabel = (options: TestingTypeOption[], key: TestingType) => options.find((o) => o.key === key)?.label ?? 'Full Coverage (Current Behaviour)';
+/** Ticking a type: Full Coverage (null) is exclusive; the focused types combine with each other. */
+const toggleType = (list: TestingTypeKey[], key: TestingType): TestingTypeKey[] =>
+  key === null ? [] : list.includes(key) ? list.filter((k) => k !== key) : [...list, key];
 
 interface RoleForm {
   name: string;
@@ -142,13 +144,14 @@ const readBase64 = (file: File) =>
  * open before is left exactly as it was.
  */
 export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh?: boolean }) {
-  const { project: openProject, setProject, canControl, testingTypes } = useProject();
+  const { project: openProject, setProject, canControl, testingTypes: typeOptions } = useProject();
   const project = fresh ? (openProject === undefined ? undefined : null) : openProject;
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
   const [environment, setEnvironment] = useState('QA');
   const [browsers, setBrowsers] = useState<Browser[]>(['chromium']);
-  const [testingType, setTestingType] = useState<TestingType>(null);
+  // an empty list is Full Coverage
+  const [testingTypes, setTestingTypes] = useState<TestingTypeKey[]>([]);
   const [roles, setRoles] = useState<RoleForm[]>([{ name: 'Default', username: '', password: '', saved: null }]);
   const [urlCheck, setUrlCheck] = useState<{ state: 'idle' | 'checking' | 'ok' | 'bad'; text: string }>({ state: 'idle', text: '' });
   const [saving, setSaving] = useState(false);
@@ -168,7 +171,7 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
     setUrl(project.url);
     setEnvironment(project.environment);
     setBrowsers(project.browsers);
-    setTestingType(project.testingType ?? null);
+    setTestingTypes(project.testingTypes ?? []);
     setRoles(project.roles.map((r) => ({ name: r.name, username: '', password: '', saved: r.credentials })));
   }, [project?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -198,7 +201,7 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
         url: url.trim(),
         environment: environment.trim(),
         browsers,
-        testingType,
+        testingTypes,
         roles: roles.map((r) => ({ name: r.name, username: r.username || undefined, password: r.password || undefined })),
       });
       if (fresh) {
@@ -276,7 +279,7 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
   if (project === undefined) return <p className="py-20 text-center text-[13px] text-ink-3">Loading project…</p>;
 
   const dirty = !project || name !== project.name || url !== project.url || environment !== project.environment || browsers.join() !== project.browsers.join()
-    || testingType !== (project.testingType ?? null)
+    || [...testingTypes].sort().join() !== [...(project.testingTypes ?? [])].sort().join()
     || roles.some((r) => r.username || r.password) || roles.map((r) => r.name).join() !== project.roles.map((r) => r.name).join();
   const byStatus = (st: Source['status'][]) => (project?.sources ?? []).filter((s) => st.includes(s.status)).length;
   const missingCreds = project?.roles.filter((r) => !r.credentials.username || !r.credentials.password) ?? [];
@@ -358,17 +361,17 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
           <Card delay={0.15} className="p-5" label="Testing type">
             <fieldset disabled={disabled} className="min-w-0">
               <legend className="contents">
-                <CardTitle right={<span className="text-[11.5px] text-ink-3">One per pipeline run</span>}>Testing type</CardTitle>
+                <CardTitle right={<span className="text-[11.5px] text-ink-3">Select one or more</span>}>Testing type</CardTitle>
               </legend>
               <p className="mt-1 text-[12px] text-ink-3">
-                Choose what the AI Pipeline tests. A focused type runs only its own dedicated agents and checks, so the run is shorter.
-                {project && ' Changing it on a project that has already run switches the next run: stages 3–8 run again for the new type, and their current outputs are archived.'}
+                Choose what the AI Pipeline tests. A focused type runs only its own dedicated agents and checks, so the run is shorter. Select several to test them together in one run: each type's planner and tester run in turn, and the automation, defects and report cover all of them. Full Coverage already includes everything, so it is chosen on its own.
+                {project && ' Changing the selection on a project that has already run switches the next run: stages 3–8 run again for the new selection, and their current outputs are archived.'}
               </p>
               <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {testingTypes.map((o) => {
+                {typeOptions.map((o) => {
                   const info = typeInfo(o.key);
                   const Icon = info.icon;
-                  const on = testingType === o.key;
+                  const on = o.key === null ? testingTypes.length === 0 : testingTypes.includes(o.key);
                   const id = `testing-type-${o.key ?? 'full'}`;
                   return (
                     <label
@@ -378,12 +381,13 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
                     >
                       <input
                         id={id}
-                        type="radio"
+                        type="checkbox"
                         name="testing-type"
                         className="mt-1 accent-[#a99cff]"
                         checked={on}
+                        // Full Coverage is what an empty selection means: unticking it leaves it ticked
                         disabled={!o.available}
-                        onChange={() => setTestingType(o.key)}
+                        onChange={() => setTestingTypes((list) => toggleType(list, o.key))}
                         aria-describedby={`${id}-text`}
                       />
                       <span className="min-w-0 flex-1">
@@ -515,7 +519,7 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
                 <dt className="text-ink-3">URL</dt><dd className="truncate text-ink">{project.url}</dd>
                 <dt className="text-ink-3">Environment</dt><dd className="text-ink">{project.environment}</dd>
                 <dt className="text-ink-3">Browsers</dt><dd className="text-ink">{project.browsers.map((b) => BROWSERS.find((x) => x.id === b)?.label).join(', ')}</dd>
-                <dt className="text-ink-3">Testing type</dt><dd className="text-ink">{typeLabel(testingTypes, project.testingType ?? null)}</dd>
+                <dt className="text-ink-3">Testing type</dt><dd className="text-ink">{typesLabel(typeOptions, project.testingTypes)}</dd>
                 <dt className="text-ink-3">Roles</dt>
                 <dd className="text-ink">
                   {project.roles.map((r) => (
@@ -550,7 +554,7 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
         </div>
       </div>
 
-      <AnimatePresence>{confirm && project && <StartDialog project={project} typeName={typeLabel(testingTypes, project.testingType ?? null)} onClose={() => setConfirm(false)} />}</AnimatePresence>
+      <AnimatePresence>{confirm && project && <StartDialog project={project} typeName={typesLabel(typeOptions, project.testingTypes)} onClose={() => setConfirm(false)} />}</AnimatePresence>
     </div>
   );
 }
@@ -559,9 +563,11 @@ function StartDialog({ project, typeName, onClose }: { project: Project; typeNam
   const [review, setReview] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const typed = Boolean(project.testingType);
-  // Security Testing: the operator confirms the authorization before the run starts
-  const security = project.testingType === 'security';
+  const types = project.testingTypes ?? [];
+  const typed = types.length > 0;
+  const combined = types.length > 1;
+  // Security Testing (alone or combined): the operator confirms the authorization before the run starts
+  const security = types.includes('security');
   const [authorized, setAuthorized] = useState(false);
   const [reference, setReference] = useState('');
   // the pipeline ran under another testing type: the server explains the switch, the user confirms it
@@ -589,7 +595,9 @@ function StartDialog({ project, typeName, onClose }: { project: Project; typeNam
         <p className="mt-2 text-[12.5px] text-ink-2">Testing type: <span className="text-ink">{typeName}</span></p>
         <p className="mt-2 text-[13px] leading-relaxed text-ink-2">
           Eight AI agents run one after another against <span className="text-ink">{project.url}</span>: they read your sources, explore the application in a real browser, write the knowledge base, test plans, automation and reports.
-          {typed ? ` The planning and testing agents are dedicated to ${typeName.toLowerCase()} and follow its standard, so they plan and run only those checks.` : ''} This can take a long time and uses Claude usage. You can stop it at any point.
+          {combined
+            ? ` The run combines ${typeName}: each type's dedicated planning and testing agents run in turn and follow that type's standard, then the automation, defect analysis and report cover all of them together.`
+            : typed ? ` The planning and testing agents are dedicated to ${typeName.toLowerCase()} and follow its standard, so they plan and run only those checks.` : ''} This can take a long time and uses Claude usage. You can stop it at any point.
         </p>
         <p className="mt-2 text-[12px] text-ink-3">The agents sign in with the saved test logins and follow your notes (for example, modules to skip or data not to delete).</p>
         <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-xl border border-line bg-white/[0.02] p-3">

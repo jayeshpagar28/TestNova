@@ -24,7 +24,7 @@ export const CHECKPOINT_RULES = (n) => [
   `- If it already exists, read it first and continue from it (see the RESUME brief, if any). Do not redo a task marked "done" whose outputs exist.`,
   '- Otherwise, before your first output, split the work into tasks of a few minutes each (for example: one per module and kind of output) and write the file with every task "pending".',
   '- Set a task "in-progress" when you start it. Write each output file as soon as it is produced; never hold work until the end. When a task\'s outputs are on disk, set it "done" with their paths in "outputs". A task that cannot be finished is "failed" with the reason in "note".',
-  '- Format: {"stage": ' + n + ', "updatedAt": "<ISO time>", "tasks": [{"id": "kebab-id", "title": "…", "status": "pending|in-progress|done|failed", "outputs": ["relative/path"], "note": "…"}], "errors": ["…"]}.',
+  '- Format: {"stage": ' + JSON.stringify(n) + ', "updatedAt": "<ISO time>", "tasks": [{"id": "kebab-id", "title": "…", "status": "pending|in-progress|done|failed", "outputs": ["relative/path"], "note": "…"}], "errors": ["…"]}.',
   '- Update the file right after every task (it is cheap). Paths in "outputs" are relative to the workspace.',
 ].join('\n');
 

@@ -20,7 +20,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { createRequire } from 'node:module';
 import { basename, extname, join } from 'node:path';
 import { PROJECTS, ROOT, activeProjectId as defaultProjectId, ensureWorkspace, isProjectId, projectIds, setActiveProject } from './workspace.mjs';
-import { parseTestingType } from './testing-types.mjs';
+import { parseTestingTypes, typeKeys } from './testing-types.mjs';
 
 const require = createRequire(import.meta.url);
 const ROOT_ENV = join(ROOT, '.env');
@@ -83,8 +83,12 @@ export { projectIds, setActiveProject };
 export function projectView(id = activeProjectId()) {
   if (!id || !validId(id)) return null;
   const project = readJson(dir(id, 'project.json'), null);
+  if (!project) return null;
+  // older project.json files hold one `testingType`: every reader sees the list
+  const { testingType, ...rest } = project;
   return {
-    ...project,
+    ...rest,
+    testingTypes: typeKeys(project.testingTypes ?? testingType),
     roles: (project.roles ?? []).map((r) => ({ ...r, credentials: credentialState(id, r.key) })),
     sources: readJson(dir(id, 'knowledge', 'sources.json'), []),
   };
@@ -138,11 +142,13 @@ export async function saveProject(body) {
   let id = body.id;
   while (!id || (creating && existsSync(dir(id)))) id = `${slug(name)}-${randomBytes(2).toString('hex')}`;
   const previous = readJson(dir(id, 'project.json'), null);
-  // The testing type is chosen when a project is created, and can be changed later (the next pipeline
-  // start then switches the run: stages 3–8 again for the new type). A form that does not send the
-  // field keeps the saved type. Projects created before testing types existed have none, i.e. Full
-  // Coverage. null is Full Coverage.
-  const testingType = 'testingType' in body ? parseTestingType(body.testingType) : (previous?.testingType ?? null);
+  // The testing types are chosen when a project is created, and can be changed later (the next
+  // pipeline start then switches the run: stages 3–8 again for the new types). A form that sends
+  // neither field keeps the saved types; an older form's single `testingType` is a one-type list.
+  // Projects created before testing types existed have none, i.e. Full Coverage: an empty list.
+  const testingTypes = 'testingTypes' in body ? parseTestingTypes(body.testingTypes)
+    : 'testingType' in body ? parseTestingTypes(body.testingType)
+      : typeKeys(previous?.testingTypes ?? previous?.testingType);
   const roles = [];
   const env = {};
   const input = Array.isArray(body.roles) && body.roles.length ? body.roles : [{ name: 'Default' }];
@@ -166,8 +172,9 @@ export async function saveProject(body) {
 
   const project = {
     id, name, url, environment, browsers, roles,
-    // written only when a type is chosen: a Full Coverage project.json stays exactly as before
-    ...(testingType ? { testingType } : {}),
+    // written only when a type is chosen: a Full Coverage project.json stays exactly as before.
+    // The list replaces the single `testingType` older versions wrote.
+    ...(testingTypes.length ? { testingTypes } : {}),
     createdAt: previous?.createdAt ?? new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };

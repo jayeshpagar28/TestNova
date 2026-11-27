@@ -32,7 +32,7 @@ import {
 } from './pipeline.mjs';
 import { liveFrame } from './live.mjs';
 import { PROJECTS, activeProjectId, deleteProject, ensureWorkspace, isProjectId, projectIds, setActiveProject } from './workspace.mjs';
-import { testingTypeOptions } from './testing-types.mjs';
+import { parseTestingTypes, sameTypes, testingTypeOptions } from './testing-types.mjs';
 
 const PORT = Number(process.env.TESTNOVA_PORT ?? 5181);
 const JSON_TYPE = 'application/json; charset=utf-8';
@@ -135,7 +135,7 @@ function projectList() {
     const cat = readCatalogue(id);
     const runs = storeFor(id).allRuns();
     return {
-      id, name: p.name, url: p.url, environment: p.environment, browsers: p.browsers, testingType: p.testingType ?? null, createdAt: p.createdAt, updatedAt: p.updatedAt,
+      id, name: p.name, url: p.url, environment: p.environment, browsers: p.browsers, testingTypes: p.testingTypes, createdAt: p.createdAt, updatedAt: p.updatedAt,
       pipeline: { status: pipelineBusy(id) ? 'running' : (state?.status ?? 'idle'), current: state?.current ?? null, passed: state?.stages.filter((x) => x.status === 'passed').length ?? 0 },
       modules: cat.modules.length, tests: cat.modules.reduce((n, m) => n + m.tests.length, 0),
       executions: runs.filter(finished).length, lastRun: runs[0]?.endedAt ?? runs[0]?.startedAt ?? null,
@@ -189,8 +189,9 @@ async function mutate(req, res, [head, id, sub], url) {
     if (body.id && body.id !== pid) return reply(res, 409, { error: 'The project in the form is not the selected project. Reload the page.' });
     // a running pipeline keeps the testing type it started with: changing it mid-run would leave
     // Setup and the run disagreeing about what is being tested
-    if (body.id && 'testingType' in body && pipelineBusy(body.id) && (body.testingType || null) !== (projectView(body.id)?.testingType ?? null)) {
-      return reply(res, 409, { error: 'The AI Pipeline is running for this project. Stop it, or wait for it to finish, before changing the testing type.' });
+    const sent = 'testingTypes' in body ? body.testingTypes : 'testingType' in body ? body.testingType : undefined;
+    if (body.id && sent !== undefined && pipelineBusy(body.id) && !sameTypes(parseTestingTypes(sent), projectView(body.id)?.testingTypes)) {
+      return reply(res, 409, { error: 'The AI Pipeline is running for this project. Stop it, or wait for it to finish, before changing the testing types.' });
     }
     const saved = await saveProject(body);
     broadcast({ type: 'projects' });
