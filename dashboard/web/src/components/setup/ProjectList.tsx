@@ -93,7 +93,7 @@ export function ProjectList({ fresh }: { fresh: boolean }) {
                   selectProject(p.id, canControl);
                 }}
                 aria-current={here ? 'true' : undefined}
-                className={`flex w-full items-start gap-3 rounded-2xl border p-3 pr-10 text-left transition ${here ? 'border-lilac/50 bg-lilac/10' : 'border-line bg-white/[0.02] hover:border-line-2'}`}
+                className={`flex h-full w-full items-start gap-3 rounded-2xl border p-3 pr-10 text-left transition ${here ? 'border-lilac/50 bg-lilac/10' : 'border-line bg-white/[0.02] hover:border-line-2'}`}
               >
                 <span className="grid size-9 shrink-0 place-items-center rounded-xl border border-lilac/30 bg-lilac/15 text-lilac"><FolderKanban size={15} /></span>
                 <span className="min-w-0 flex-1">
