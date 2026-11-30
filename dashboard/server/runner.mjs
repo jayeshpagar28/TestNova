@@ -481,6 +481,39 @@ export function stopRun(projectId, id) {
   if (!live.length) nextLanes(state); // still in preflight, or nothing started: end now
 }
 
+/**
+ * The config of an execution with screen recording off: the project's own, with video turned off.
+ * A project keeps its own copy of playwright.config.ts, which TestNova never rewrites, so the
+ * setting is applied over it. Paths are made absolute because the wrapper lives in logs/. With
+ * recording on, the project's config is used as it is: video of a failed test, and of a single test
+ * run from its row even when it passes.
+ */
+export function runConfig(ws, recording) {
+  const own = join(ws, 'playwright.config.ts');
+  if (recording) return own;
+  const file = join(ws, 'logs', 'no-recording.config.ts');
+  mkdirSync(join(ws, 'logs'), { recursive: true });
+  writeFileSync(file, `// Written by TestNova for executions with screen recording off: the project's own config with no
+// video. Do not edit.
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type { PlaywrightTestConfig } from '@playwright/test';
+
+const ws = ${JSON.stringify(ws)};
+const { default: config } = (await import(pathToFileURL(join(ws, 'playwright.config.ts')).href)) as { default: PlaywrightTestConfig };
+
+export default {
+  ...config,
+  testDir: join(ws, 'tests'),
+  globalSetup: join(ws, 'src', 'global-setup.ts'),
+  outputDir: join(ws, 'test-results'),
+  use: { ...config.use, video: 'off' },
+  projects: (config.projects ?? []).map((p) => ({ ...p, use: { ...p.use, video: 'off' } })),
+} satisfies PlaywrightTestConfig;
+`);
+  return file;
+}
+
 export function startRun(pid, moduleId, testKey, regressionId = null, { rerun = null } = {}) {
   const store = storeFor(pid);
   const busy = current.get(pid);
@@ -518,6 +551,8 @@ export function startRun(pid, moduleId, testKey, regressionId = null, { rerun = 
     durationMs: null,
     build: store.appBuild(),
     device: `${project.browsers.join(', ')} · ${project.environment}`,
+    // screen recording belongs to Pro; Default keeps screenshots only
+    recording: project.plan !== 'default' && project.evidence?.recording !== false,
     url: project.url,
     scheduled: null,
     currentKey: null,
@@ -557,7 +592,7 @@ export function startRun(pid, moduleId, testKey, regressionId = null, { rerun = 
   const pick = carry ? module.tests.filter((t) => carry.keys.has(t.key)).map((t) => (t.idGenerated ? titlePattern(t.title) : `${titlePattern(t.id)}(?![\\w-])`)) : [];
   const grep = target ? ['--grep', titlePattern(target.title)] : carry ? ['--grep', pick.join('|')] : [];
   const cli = join(ROOT, 'node_modules', '@playwright', 'test', 'cli.js');
-  const baseArgs = TEST_CONFIG ? [cli, 'test', '-c', TEST_CONFIG, reporter, ...grep] : [cli, 'test', '-c', join(ws, 'playwright.config.ts'), module.spec, reporter, ...grep];
+  const baseArgs = TEST_CONFIG ? [cli, 'test', '-c', TEST_CONFIG, reporter, ...grep] : [cli, 'test', '-c', runConfig(ws, run.recording), module.spec, reporter, ...grep];
   // one lane per browser, run in parallel (the self-test config runs as a single lane)
   const browsers = TEST_CONFIG ? ['default'] : project.browsers;
   // each lane records the browser build Playwright runs, so reports can name the version tested

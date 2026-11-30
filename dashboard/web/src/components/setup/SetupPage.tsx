@@ -438,13 +438,17 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
           <Card delay={0.18} className="p-5" label="Evidence">
             <CardTitle right={<Camera size={15} className="text-ink-3" />}>Evidence</CardTitle>
             <p className="mt-1 text-[12px] text-ink-3">Defect screenshots are always captured, on both plans.</p>
-            <label htmlFor="screen-recording" className="mt-3 flex cursor-pointer items-start gap-3 rounded-2xl border border-line bg-white/[0.02] p-3">
-              <input id="screen-recording" type="checkbox" className="mt-1 accent-[#a99cff]" checked={recording} disabled={disabled} onChange={(e) => setRecording(e.target.checked)} aria-describedby="screen-recording-text" />
-              <span className="min-w-0 flex-1">
-                <span className="block text-[13px] text-ink">Enable Screen Recording</span>
-                <span id="screen-recording-text" className="mt-0.5 block text-[11.5px] leading-snug text-ink-3">Keeps a video of each failed test. Passed tests are not recorded.</span>
-              </span>
-            </label>
+            {plan === 'default' ? (
+              <p className="mt-2 text-[12px] text-ink-3">Screen recording is part of the Pro plan.</p>
+            ) : (
+              <label htmlFor="screen-recording" className="mt-3 flex cursor-pointer items-start gap-3 rounded-2xl border border-line bg-white/[0.02] p-3">
+                <input id="screen-recording" type="checkbox" className="mt-1 accent-[#a99cff]" checked={recording} disabled={disabled} onChange={(e) => setRecording(e.target.checked)} aria-describedby="screen-recording-text" />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[13px] text-ink">Enable Screen Recording</span>
+                  <span id="screen-recording-text" className="mt-0.5 block text-[11.5px] leading-snug text-ink-3">Keeps a video of each failed test in automated runs. A single test run from its row is recorded even if it passes.</span>
+                </span>
+              </label>
+            )}
           </Card>
 
           <Card delay={0.2} className="p-5" label="Test login">
