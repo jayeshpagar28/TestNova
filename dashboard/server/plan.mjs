@@ -27,11 +27,14 @@ export const planName = (plan) => (plan === 'default' ? 'Default' : 'Pro');
 export function planPrompt(plan, n) {
   if (plan !== 'default') return '';
   const no = 'Plan: Default. This project runs no test automation: stages 5 and 6 are not part of its pipeline. There are no automated specs, executions or healing log for this run; data/runs/, tests/ and qa/05-healing/ may be empty or hold an earlier run, so do not read or report them. This overrides every instruction (yours, the master prompt and the testing-type rules) that expects them.';
+  if (n === 4) {
+    return 'Plan: Default. Screenshots are the only evidence this project keeps, so a screenshot is mandatory for every test case with the status Fail, including findings read from the DOM, computed styles, the console or the network (heading order, contrast, missing alerts, redirects): take it with browser_take_screenshot while the failing page is on screen, before you move on. Save it as qa/04-exploratory/evidence/<module-id>/<TC-ID>_<short>.png (in a combined run, under the folder of your testing type) and write that path in the Screenshot column of the row. One screenshot per failed case, even when several cases show the same problem. The same applies to every provisional bug, including one found on a case you pass: its row in the summary.md bug table must name an existing screenshot in a Screenshot column. The stage does not pass while a failed case or a provisional bug has none. When resuming, capture the missing ones by reproducing only those cases.';
+  }
   if (n === 7) {
     return [
       no,
       'The record of what was tested is the stage 4 manual testing: every qa/04-exploratory/**/*-results.md and summary.md, with the screenshots under qa/04-exploratory/**/evidence/. Classify every Fail and Blocked case from it; only application defects become defects, the rest go in notDefects. A provisional BUG id that is a real application defect becomes a DEF with that id in aliases; it does not need to reproduce in automation.',
-      'In each defect: "module" is the knowledge-base module id of the failed case; "tests" lists the ids of the results rows it explains; "evidence" lists every screenshot of it that exists, as a path relative to this workspace; "executions" is []. Never name a test case or a screenshot that is not in the stage 4 output.',
+      'In each defect: "module" is the knowledge-base module id of the failed case; "tests" lists the ids of the results rows it explains; "evidence" lists every screenshot of it that exists (from the results rows and from the Screenshot column of the summary.md bug table), as a path relative to this workspace; "executions" is []. Never name a test case or a screenshot that is not in the stage 4 output.',
     ].join(' ');
   }
   if (n === 8) {

@@ -101,6 +101,49 @@ function headerOf(text) {
   };
 }
 
+/** Ids of the failed cases in a stage folder's results files that have no screenshot on disk. */
+export function failedWithoutScreenshot(ws, folder) {
+  const dir = join(ws, folder);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((f) => f.endsWith('-results.md')).flatMap((f) => {
+    const shotDir = join(dir, 'evidence', f.slice(0, -'-results.md'.length));
+    const named = existsSync(shotDir) ? readdirSync(shotDir).filter((x) => IMAGE.test(x)) : [];
+    return tableRows(readFileSync(join(dir, f), 'utf8'))
+      .filter((row) => /^fail/i.test(row.status ?? ''))
+      .filter((row) => !named.some((x) => x.startsWith(`${row.id}_`) || x.startsWith(`${row.id}.`))
+        && !(String(row.screenshot ?? '').match(IMAGE_PATH) ?? []).some((raw) => evidencePath(ws, raw, [dir, shotDir])))
+      .map((row) => row.id);
+  });
+}
+
+/**
+ * Ids of the provisional bugs in a stage folder's summary.md that have no screenshot on disk. A bug
+ * can come from a case that passed, so the failed cases alone do not cover them. Only tables with a
+ * Screenshot column are bug lists.
+ */
+export function bugsWithoutScreenshot(ws, folder) {
+  const dir = join(ws, folder);
+  const file = join(dir, 'summary.md');
+  if (!existsSync(file)) return [];
+  const missing = [];
+  let column = -1;
+  for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+    if (!line.startsWith('|')) {
+      column = -1;
+      continue;
+    }
+    const cells = line.split(/(?<!\\)\|/).slice(1, -1).map((c) => c.trim());
+    if (column < 0) {
+      column = cells.findIndex((c) => /^screenshot/i.test(c));
+      continue;
+    }
+    if (!/^BUG-\d+/.test(cells[0] ?? '')) continue;
+    const named = String(cells[column] ?? '').match(IMAGE_PATH) ?? [];
+    if (!named.some((raw) => evidencePath(ws, raw, [dir]))) missing.push(cells[0].split(/\s/)[0]);
+  }
+  return missing;
+}
+
 const resultFiles = (ws) => moduleFiles(join(ws, 'qa', '04-exploratory'), '-results.md');
 
 export const hasManualResults = (pid) => resultFiles(workspaceDir(pid)).length > 0;

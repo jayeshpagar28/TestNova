@@ -26,6 +26,7 @@ import { liveBegin, liveEnd } from './live.mjs';
 import { CHECKPOINT_RULES, assessCheckpoint, clearCheckpoint, lastStepsFrom, readCheckpoint, resumeBrief } from './checkpoint.mjs';
 import { TESTING_TYPES, guardOf, isCombined, labelOf, needsAuthorization, planDir, resolveStage, resultsDir, sameTypes, stageParts, typeKeys, typeOf, typePrompt, unavailable } from './testing-types.mjs';
 import { inPlan, planName, planOf, planPrompt, planStages } from './plan.mjs';
+import { bugsWithoutScreenshot, failedWithoutScreenshot } from './manual.mjs';
 
 const LOG_KEEP = 500;
 /** Wall-clock limit per stage attempt; a stage that hits it is resumable, like an interrupted one. */
@@ -272,12 +273,20 @@ const STAGES = [
   {
     n: 4, name: 'Human-Like Testing Heuristics', title: 'Perform exploratory testing', agent: 'exploratory-tester', reviewable: true,
     outputs: ['qa/04-exploratory'],
-    async check({ listFiles, exists, keys, combined, checkTypes }) {
+    async check({ listFiles, exists, keys, combined, checkTypes, plan }, stage, project) {
       // a combined run: every type's tester writes its own folder
       const dirs = combined ? checkTypes.map((k) => [resultsDir(keys, k), `${typeOf(k).label}: `]) : [['qa/04-exploratory', '']];
       for (const [dir, label] of dirs) {
         if (!listFiles(dir, (f) => f.endsWith('-results.md')).length) return `${label}No results file (${dir}/<module>-results.md) was written.`;
         if (!exists(`${dir}/summary.md`)) return `${label}${dir}/summary.md is missing.`;
+        // Default: screenshots are its only evidence. A stage that passed before this was checked
+        // stays passed, so an older run is not reopened by itself.
+        if (plan === 'default' && stage?.status !== 'passed') {
+          const missing = failedWithoutScreenshot(workspaceDir(project.id), dir);
+          if (missing.length) return `${label}${missing.length} failed test case${missing.length === 1 ? ' has' : 's have'} no screenshot: ${missing.join(', ')}. Save each as ${dir}/evidence/<module-id>/<TC-ID>_<short>.png and name it in the Screenshot column.`;
+          const bugs = bugsWithoutScreenshot(workspaceDir(project.id), dir);
+          if (bugs.length) return `${label}${bugs.length} provisional bug${bugs.length === 1 ? ' has' : 's have'} no screenshot in ${dir}/summary.md: ${bugs.join(', ')}. Name an existing screenshot in the Screenshot column of each.`;
+        }
       }
       return null;
     },
