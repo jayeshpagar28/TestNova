@@ -30,7 +30,7 @@ export function ProjectList({ fresh }: { fresh: boolean }) {
     }
     const typed = window.prompt(
       `Delete the project "${p.name}"?\n\n`
-        + `Its settings, knowledge sources, pipeline, ${p.tests} tests, ${p.executions} executions, defects and reports are removed from TestNova. `
+        + `Its settings, knowledge sources, pipeline, ${p.plan === 'default' ? `${p.tests} test cases` : `${p.tests} tests, ${p.executions} executions`}, defects and reports are removed from TestNova. `
         + 'The folder is moved to .testnova/deleted-projects/ on this PC, so it can still be restored by hand. Other projects are not affected.\n\n'
         + `Type the project name to confirm: ${p.name}`,
     );
@@ -105,8 +105,8 @@ export function ProjectList({ fresh }: { fresh: boolean }) {
                   <span className="block truncate text-[11.5px] text-ink-3">{p.url} · {p.environment}</span>
                   <span className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-ink-2">
                     <span className="flex items-center gap-1.5"><span className={`size-1.5 rounded-full ${dot.cls}`} />{dot.label}{p.pipeline.status !== 'completed' && p.pipeline.passed ? ` · ${p.pipeline.passed}/${p.pipeline.total ?? 8}` : ''}</span>
-                    <span>{p.tests} tests</span>
-                    <span>{p.executions} executions</span>
+                    <span>{p.tests} {p.plan === 'default' ? 'test cases' : 'tests'}</span>
+                    {p.plan !== 'default' && <span>{p.executions} executions</span>}
                     {p.lastRun && <span>last {dateTime(new Date(p.lastRun))}</span>}
                   </span>
                 </span>

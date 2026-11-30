@@ -108,7 +108,7 @@ export function ProjectSwitcher({
                       <span title={dot.label} className={`size-2 shrink-0 rounded-full ${dot.cls}`} />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[12.5px] text-ink">{p.name}</span>
-                        <span className="block truncate text-[11px] text-ink-3">{p.tests ? `${p.tests} tests · ${p.modules} modules` : dot.label}</span>
+                        <span className="block truncate text-[11px] text-ink-3">{p.tests ? `${p.tests} ${p.plan === 'default' ? 'test cases' : 'tests'} · ${p.modules} modules` : dot.label}</span>
                       </span>
                       {p.id === currentId && <Check size={14} className="shrink-0 text-lilac" />}
                     </button>

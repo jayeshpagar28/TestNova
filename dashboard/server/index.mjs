@@ -20,6 +20,7 @@ import {
 } from './runner.mjs';
 import { reportsFor } from './reports.mjs';
 import { buildQaReport, forWeb, manualDashboard, moduleOverview } from './qa-report.mjs';
+import { readManualResults } from './manual.mjs';
 
 /** Who made a change, for the defect history: the signed-in member, else this PC. */
 const actor = (req) => req.who?.email ?? 'This PC';
@@ -128,6 +129,20 @@ const need = (pid) => {
   return pid;
 };
 
+/**
+ * Default runs no automation, so its figures are the stage 3 and 4 record: the planned and recorded
+ * test cases, and when results were last written. Null when it cannot be read, to keep the list up.
+ */
+function manualFigures(id) {
+  try {
+    const { modules, runs } = readManualResults(id);
+    const written = [...runs.values()].map((r) => r.writtenAt);
+    return { modules: modules.length, tests: modules.reduce((n, m) => n + m.tests.length, 0), executions: 0, lastRun: written.length ? Math.round(Math.max(...written)) : null };
+  } catch {
+    return null;
+  }
+}
+
 /** Every project, with the figures the project list and switcher show. */
 function projectList() {
   return projectIds().map((id) => {
@@ -141,6 +156,7 @@ function projectList() {
       modules: cat.modules.length, tests: cat.modules.reduce((n, m) => n + m.tests.length, 0),
       executions: runs.filter(finished).length, lastRun: runs[0]?.endedAt ?? runs[0]?.startedAt ?? null,
       running: Boolean(activeRun(id) || activeRegression(id)),
+      ...(p.plan === 'default' ? manualFigures(id) : null),
     };
   });
 }
