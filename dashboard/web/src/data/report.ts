@@ -36,7 +36,7 @@ export interface Failure {
 
 export interface QaReport {
   meta: {
-    reportId: string; scope: string; fingerprint: string; generatedAt: number; executionStart: number | null; executionEnd: number | null;
+    manual?: boolean; reportId: string; scope: string; fingerprint: string; generatedAt: number; executionStart: number | null; executionEnd: number | null;
     project: { id: string; name: string; url: string; environment: string }; build: string; device: string; suite: string; executionIds: string[];
     browsers: { name: string; version: string | null; versionNote: string | null }[]; definitions: { passPct: string; defects: string };
   };
@@ -84,6 +84,8 @@ export const downloadUrl = (kind: 'pdf' | 'xlsx' | 'defects') =>
 
 /** An evidence file of the report ("data/runs/<execution>/evidence/<file>") as a URL the server serves. */
 export function evidenceSrc(file: string): string | null {
+  // a manual testing screenshot (Default plan) is a stage output
+  if (/^qa\/04-exploratory\/.+\.(png|jpe?g|webp)$/i.test(file)) return withProject(`/api/pipeline/file?path=${encodeURIComponent(file)}`);
   const m = file.match(/runs\/(EX-[\w-]+)\/evidence\/([^/]+)$/);
   return m ? withProject(`/api/evidence/${m[1]}/${encodeURIComponent(m[2])}`) : null;
 }

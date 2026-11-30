@@ -21,6 +21,7 @@ import { createRequire } from 'node:module';
 import { basename, extname, join } from 'node:path';
 import { PROJECTS, ROOT, activeProjectId as defaultProjectId, ensureWorkspace, isProjectId, projectIds, setActiveProject } from './workspace.mjs';
 import { parseTestingTypes, typeKeys } from './testing-types.mjs';
+import { NEW_PROJECT, evidenceOf, parseEvidence, parsePlan, planOf } from './plan.mjs';
 
 const require = createRequire(import.meta.url);
 const ROOT_ENV = join(ROOT, '.env');
@@ -89,6 +90,8 @@ export function projectView(id = activeProjectId()) {
   return {
     ...rest,
     testingTypes: typeKeys(project.testingTypes ?? testingType),
+    plan: planOf(project.plan),
+    evidence: evidenceOf(project.evidence),
     roles: (project.roles ?? []).map((r) => ({ ...r, credentials: credentialState(id, r.key) })),
     sources: readJson(dir(id, 'knowledge', 'sources.json'), []),
   };
@@ -149,6 +152,10 @@ export async function saveProject(body) {
   const testingTypes = 'testingTypes' in body ? parseTestingTypes(body.testingTypes)
     : 'testingType' in body ? parseTestingTypes(body.testingType)
       : typeKeys(previous?.testingTypes ?? previous?.testingType);
+  // Plan and evidence: what the form sends, else what is saved. A new project without them gets the
+  // new-project settings; an older project without them stays without, so it behaves as before.
+  const plan = body.plan !== undefined ? parsePlan(body.plan) : creating ? NEW_PROJECT.plan : previous?.plan;
+  const evidence = body.evidence !== undefined ? parseEvidence(body.evidence) : creating ? NEW_PROJECT.evidence : previous?.evidence;
   const roles = [];
   const env = {};
   const input = Array.isArray(body.roles) && body.roles.length ? body.roles : [{ name: 'Default' }];
@@ -175,6 +182,8 @@ export async function saveProject(body) {
     // written only when a type is chosen: a Full Coverage project.json stays exactly as before.
     // The list replaces the single `testingType` older versions wrote.
     ...(testingTypes.length ? { testingTypes } : {}),
+    ...(plan ? { plan } : {}),
+    ...(evidence ? { evidence } : {}),
     createdAt: previous?.createdAt ?? new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };

@@ -13,8 +13,9 @@ import { join } from 'node:path';
 import { counts, finished, storeFor } from './store.mjs';
 import { projectConfig } from './project.mjs';
 import { workspaceDir } from './workspace.mjs';
+import { hasManualResults } from './manual.mjs';
 import { addDefectSheet, addTestCaseSheet, defectRow, defectTableHtml, testCaseRow, testCaseTableHtml } from './formats.mjs';
-import { buildQaReport } from './qa-report.mjs';
+import { buildQaReport, moduleDefects } from './qa-report.mjs';
 import { registerExcel, reportExcel, reportPdf } from './qa-render.mjs';
 
 const require = createRequire(import.meta.url);
@@ -198,7 +199,8 @@ function consolidatedTestRows(rows) {
     }));
 }
 
-const hasExecutions = () => allRuns().some(finished);
+/** Is there anything to report? Default reports the manual testing, Pro its executions. */
+const hasExecutions = () => (projectConfig(pid)?.plan === 'default' ? hasManualResults(pid) : allRuns().some(finished));
 
 function moduleRow(module, run, book) {
   if (!run) return { name: module.name, execution: 'Not Run', when: '', total: module.tests.length, passed: 0, failed: 0, skipped: 0, notrun: module.tests.length, defects: 0, duration: '—', result: 'Not Run' };
@@ -366,6 +368,13 @@ return {
   consolidatedPdf: () => qaPdf(null),
   consolidatedExcel: () => qaExcel(null),
   defectSheet: async () => registerExcel(await buildQaReport(pid)),
+  moduleDefectSheet: async (moduleId) => {
+    const report = await buildQaReport(pid);
+    const module = report.modules.find((m) => m.id === moduleId);
+    if (!module) throw Object.assign(new Error('Unknown module'), { status: 404 });
+    if (!moduleDefects(report, moduleId).length) throw Object.assign(new Error(`No defect is recorded for ${module.name}.`), { status: 409 });
+    return { name: module.name, buffer: await registerExcel(report, { moduleId }) };
+  },
   hasExecutions,
   // the previous layouts, kept for anyone who scripted against them
   legacy: { runExcel, consolidatedPdf, consolidatedExcel, defectSheet },

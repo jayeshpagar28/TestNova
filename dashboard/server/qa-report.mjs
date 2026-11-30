@@ -4,7 +4,8 @@
  * same everywhere. Presentation lives in reports.mjs (PDF, Excel) and the web app.
  *
  * Sources, and nothing else:
- *   - executions  projects/<id>/data/runs/<id>/run.json (each test's result and evidence)
+ *   - executions  projects/<id>/data/runs/<id>/run.json (each test's result and evidence); on the
+ *                 Default plan, which has none, the stage 4 manual results instead (manual.mjs)
  *   - test plan   the catalogue (test case titles, steps, test data, expected results)
  *   - defects     the defect book (stage 7's records + what people changed on the dashboard)
  *   - project     project.json (name, URL, environment)
@@ -15,12 +16,13 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { OPEN_STATUSES, DEFECT_STATUSES, counts as storedCounts, finished, storeFor } from './store.mjs';
 import { projectConfig } from './project.mjs';
 import { workspaceDir } from './workspace.mjs';
 import { explainFailure, explainError } from './plain.mjs';
 import { dmy, numbered } from './formats.mjs';
+import { MANUAL_SOURCE, evidencePath, readManualResults } from './manual.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -131,18 +133,22 @@ export async function buildQaReport(pid, { runId = null, now = Date.now() } = {}
   const store = storeFor(pid);
   await store.refreshDefects();
   const book = store.defectBook();
-  const cat = store.catalogue();
   const project = projectConfig(pid) ?? { id: pid, name: pid, url: null, environment: null, browsers: [] };
+  // Default runs no automation: its report is the stage 4 manual testing. A named execution (an
+  // earlier Pro run) is still reported from its own record.
+  const manual = project.plan === 'default' && !runId ? readManualResults(pid) : null;
+  const cat = manual ?? store.catalogue();
   const WS = workspaceDir(pid);
   const validation = [];
   const warn = (check, message, source, level = 'warning') => validation.push({ level, check, message, source });
+  for (const p of manual?.problems ?? []) warn(p.check, p.message, p.source);
 
   const moduleById = new Map(cat.modules.map((m) => [m.id, m]));
   const moduleNameOf = (id) => moduleById.get(id)?.name ?? cat.modules.find((m) => m.name === id)?.name ?? id;
   const moduleIdOf = (id) => (moduleById.has(id) ? id : cat.modules.find((m) => m.name === id)?.id ?? id);
 
   // ── which executions ─────────────────────────────────────────────────────
-  const done = store.allRuns().filter(finished);
+  const done = manual ? [...manual.runs.values()] : store.allRuns().filter(finished);
   let selected; // moduleId -> run | null
   if (runId) {
     const run = store.getRun(runId);
@@ -156,11 +162,13 @@ export async function buildQaReport(pid, { runId = null, now = Date.now() } = {}
   const modulesInScope = runId ? cat.modules.filter((m) => selected.has(m.id)) : cat.modules;
 
   // ── evidence helpers ─────────────────────────────────────────────────────
-  const evidenceFile = (run, e) => join(store.runDir(run.id), 'evidence', e.file);
+  const evidenceFile = (run, e) => (run.manual ? e.path : join(store.runDir(run.id), 'evidence', e.file));
+  const evidenceName = (run, e) => (run.manual ? e.rel : `data/runs/${run.id}/evidence/${e.file}`);
+  const evidenceHome = (run) => (run.manual ? 'qa/04-exploratory' : `data/runs/${run.id}/evidence`);
   // records may annotate a path: "qa/04-exploratory/home-results.md (TC-HOME-013)"
   const recordPath = (raw) => {
     const p = String(raw).replace(/\s+\([^)]*\)\s*$/, '').trim();
-    return [join(WS, p), join(WS, p.replace(/^dashboard\/data\//, 'data/'))].find((f) => existsSync(f)) ?? null;
+    return [join(WS, p), join(WS, p.replace(/^dashboard\/data\//, 'data/'))].find((f) => existsSync(f)) ?? (manual ? evidencePath(WS, p) : null);
   };
   /** Which test of which execution a recorded evidence path belongs to (for its caption). */
   const ownerOf = (p) => {
@@ -181,10 +189,12 @@ export async function buildQaReport(pid, { runId = null, now = Date.now() } = {}
     return f;
   };
   const caption = ({ testId, testTitle, moduleName, runIdOf, browser, attempt, kind = 'Screenshot' }) =>
-    `${kind} of ${testId}${testTitle ? ` (${testTitle})` : ''} in ${moduleName}, taken when the check failed${attempt ? ` on retry ${attempt}` : ' on the first attempt'}${browser ? `, ${browserName(browser)}` : ''}, execution ${runIdOf}.`;
+    manual ? `${kind} of ${testId}${testTitle ? ` (${testTitle})` : ''} in ${moduleName}, taken during manual testing when the check failed.` : `${kind} of ${testId}${testTitle ? ` (${testTitle})` : ''} in ${moduleName}, taken when the check failed${attempt ? ` on retry ${attempt}` : ' on the first attempt'}${browser ? `, ${browserName(browser)}` : ''}, execution ${runIdOf}.`;
 
   // ── test cases ───────────────────────────────────────────────────────────
   const STATUS = { passed: 'Passed', failed: 'Failed', skipped: 'Skipped', blocked: 'Skipped' };
+  // the manual record says Blocked, not skipped
+  const skippedWord = manual ? 'blocked' : 'skipped';
   const testCases = [];
   const failures = [];
   const unresolvedTags = new Map(); // tag -> [test ids]
@@ -222,7 +232,7 @@ export async function buildQaReport(pid, { runId = null, now = Date.now() } = {}
         expected: entry.expected || result?.expectedResult || NOT_PROVIDED, created: entry.created ?? null,
         status, executionId: run?.id ?? null, durationMs: result?.durationMs ?? null,
         browsers: result?.browsers ?? null, skipReason: result?.skipReason ?? null, defectIds: [],
-        actual: !result ? 'Not executed' : status === 'Passed' ? 'As expected' : status === 'Skipped' ? `Not executed${result.skipReason ? `: ${result.skipReason}` : ''}` : null,
+        actual: !result ? 'Not executed' : manual ? result.actual ?? 'Not recorded' : status === 'Passed' ? 'As expected' : status === 'Skipped' ? `Not executed${result.skipReason ? `: ${result.skipReason}` : ''}` : null,
       };
       if (status === 'Failed') {
         const links = book.linksFor(m.id, result, entry);
@@ -230,6 +240,11 @@ export async function buildQaReport(pid, { runId = null, now = Date.now() } = {}
         const defects = links.ids.map((id) => book.get(id));
         const primary = defects[0] ?? null;
         const words = explainFailure({ test: { ...entry, expectedResult: result.expectedResult }, failure: result.failure, defect: primary, moduleName: m.name });
+        if (manual) {
+          // what the tester wrote, not the wording for a failed automated check
+          words.actual = result.actual ?? primary?.actual ?? 'Not recorded';
+          words.simple = primary?.title ? `${words.actual} This is the known issue "${primary.title}".` : words.actual;
+        }
         tc.defectIds = links.ids;
         tc.actual = words.actual;
         // screenshots and recordings of this failure (the last attempt first: it is the one that counted)
@@ -240,18 +255,19 @@ export async function buildQaReport(pid, { runId = null, now = Date.now() } = {}
         const figured = new Set(); // one numbered figure per browser: the attempt that counted (the last)
         for (const s of shots) {
           if (!existsSync(s.path)) {
-            warn('Evidence', `Screenshot ${s.file} of ${entry.id} (${run.id}) is listed but the file is missing.`, `data/runs/${run.id}/evidence`);
+            warn('Evidence', `Screenshot ${s.file} of ${entry.id} (${run.id}) is listed but the file is missing.`, evidenceHome(run));
             continue;
           }
           const text = caption({ testId: entry.id, testTitle: tc.title, moduleName: m.name, runIdOf: run.id, browser: s.browser, attempt: s.attempt });
-          const lane = s.browser ?? 'default';
+          // by hand, every screenshot shows something of its own; a run keeps one per browser
+          const lane = manual ? s.rel : s.browser ?? 'default';
           if (figured.has(lane)) {
-            evidence.push({ kind: 'image', figure: null, caption: text, path: s.path, file: `data/runs/${run.id}/evidence/${s.file}` });
+            evidence.push({ kind: 'image', figure: null, caption: text, path: s.path, file: evidenceName(run, s) });
             continue;
           }
           figured.add(lane);
           const f = figure(s.path, text, { kind: 'image', contentType: s.contentType, testId: entry.id, runId: run.id, defectIds: links.ids, attempt: s.attempt });
-          evidence.push({ kind: 'image', figure: f.n, caption: f.caption, path: s.path, file: `data/runs/${run.id}/evidence/${s.file}` });
+          evidence.push({ kind: 'image', figure: f.n, caption: f.caption, path: s.path, file: evidenceName(run, s) });
         }
         for (const v of recordings) {
           if (!existsSync(v.path)) continue;
@@ -282,8 +298,10 @@ export async function buildQaReport(pid, { runId = null, now = Date.now() } = {}
     const c = { total: rows.length, passed: 0, failed: 0, skipped: 0, notExecuted: 0 };
     for (const t of rows) c[{ Passed: 'passed', Failed: 'failed', Skipped: 'skipped' }[t.status] ?? 'notExecuted'] += 1;
     const defectIds = [...new Set(rows.flatMap((t) => t.defectIds))];
+    const ran = Boolean(run) && !(manual && !(c.passed + c.failed));
     const status = !run ? { label: 'Not Executed', tone: 'grey' }
-      : c.failed ? { label: 'Failed', tone: 'red' }
+      : !ran ? { label: 'Blocked', tone: 'grey' }
+        : c.failed ? { label: 'Failed', tone: 'red' }
         : c.notExecuted || c.skipped ? { label: 'Passed with gaps', tone: 'orange' }
           : { label: 'Passed', tone: 'green' };
     const types = {};
@@ -294,9 +312,11 @@ export async function buildQaReport(pid, { runId = null, now = Date.now() } = {}
     const executed = c.total - c.notExecuted - c.skipped;
     const explanation = !run
       ? `${m.name} has not been executed yet, so none of its ${c.total} test cases have a result.`
-      : [
+      : !ran
+        ? `None of the ${c.total} test cases of ${m.name} could be executed: ${c.skipped} ${c.skipped === 1 ? 'is' : 'are'} blocked${c.notExecuted ? ` and ${c.notExecuted} have no result` : ''}.`
+        : [
         `${executed} of ${c.total} test cases were executed: ${c.passed} passed and ${c.failed} failed.`,
-        c.skipped ? `${c.skipped} ${c.skipped === 1 ? 'was' : 'were'} skipped.` : '',
+        c.skipped ? `${c.skipped} ${c.skipped === 1 ? 'was' : 'were'} ${skippedWord}.` : '',
         c.notExecuted ? `${c.notExecuted} ${c.notExecuted === 1 ? 'was' : 'were'} not executed.` : '',
         c.failed
           ? defectIds.length
@@ -306,7 +326,7 @@ export async function buildQaReport(pid, { runId = null, now = Date.now() } = {}
         c.failed && rows.some((t) => t.status === 'Failed' && !t.defectIds.length) ? `${rows.filter((t) => t.status === 'Failed' && !t.defectIds.length).length} failure(s) are not yet linked to a defect.` : '',
       ].filter(Boolean).join(' ');
     return {
-      id: m.id, name: m.name, executionId: run?.id ?? null, executedAt: run?.startedAt ?? null, endedAt: run?.endedAt ?? null, durationMs: run?.durationMs ?? null,
+      id: m.id, name: m.name, executionId: ran ? run.id : null, executedAt: run?.startedAt ?? null, endedAt: run?.endedAt ?? null, durationMs: run?.durationMs ?? null,
       browsers: (run?.lanes ?? []).map((l) => l.browser), ...c, passPct: pct(c.passed, c.total), failPct: pct(c.failed, c.total), defectIds, status, explanation,
     };
   });
@@ -526,15 +546,17 @@ export async function buildQaReport(pid, { runId = null, now = Date.now() } = {}
   const stamp = new Date(now);
   const two = (n) => String(n).padStart(2, '0');
   const meta = {
+    // only on a Default report, so a Pro report's data is exactly as before
+    ...(manual ? { manual: true } : {}),
     reportId: `TNR-${pid.toUpperCase()}-${stamp.getFullYear()}${two(stamp.getMonth() + 1)}${two(stamp.getDate())}-${two(stamp.getHours())}${two(stamp.getMinutes())}${two(stamp.getSeconds())}`,
     scope: runId ? 'execution' : 'consolidated',
     project: { id: pid, name: project.name, url: project.url ?? NOT_PROVIDED, environment: project.environment ?? NOT_PROVIDED },
     build: NOT_PROVIDED,
     browsers: [...browsers].map(([name, version]) => ({ name: browserName(name), version: version ?? null, versionNote: version ? null : shipped[name] ? `Not recorded by the execution; this TestNova installation runs ${browserName(name)} ${shipped[name]}` : 'Not recorded' })),
-    device: viewport ? `Desktop browser profile, ${viewport.width} × ${viewport.height} viewport (some tests also resize to mobile and tablet widths)` : NOT_PROVIDED,
+    device: manual ? (manual.viewport ? `Desktop browser, ${manual.viewport} viewport` : NOT_PROVIDED) : viewport ? `Desktop browser profile, ${viewport.width} × ${viewport.height} viewport (some tests also resize to mobile and tablet widths)` : NOT_PROVIDED,
     executionStart: startedAt, executionEnd: endedAt, generatedAt: now,
-    executionIds: runs.map((r) => r.id),
-    suite: runId ? runs[0].id : regressions.size === 1 && runs.every((r) => r.regressionId) ? [...regressions][0] : 'Latest execution of each module',
+    executionIds: manual ? [] : runs.map((r) => r.id),
+    suite: manual ? `Manual testing (stage 4)${manual.dates.length ? `, ${manual.dates.join(', ')}` : ''}` : runId ? runs[0].id : regressions.size === 1 && runs.every((r) => r.regressionId) ? [...regressions][0] : 'Latest execution of each module',
     definitions: {
       passPct: 'Pass % = passed test cases ÷ all test cases in scope (not executed ones count against it).',
       defects: 'Unique defects: each defect counts once, however many test cases it affects. A test case can be affected by more than one defect.',
@@ -554,7 +576,8 @@ export async function buildQaReport(pid, { runId = null, now = Date.now() } = {}
   totals.resolvedDefects = register.filter((d) => d.status === 'Resolved' || d.status === 'Closed').length;
   totals.failedLinked = failures.length - unlinked.length;
   totals.failedUnlinked = unlinked.length;
-  const overall = !runs.length ? { label: 'Not Executed', tone: 'grey' }
+  const nothingRan = !runs.length || Boolean(manual && !(totals.passed + totals.failed));
+  const overall = nothingRan ? { label: 'Not Executed', tone: 'grey' }
     : totals.failed ? { label: totals.notExecuted ? 'Partially executed – issues found' : 'Completed – issues found', tone: 'red' }
       : totals.notExecuted || totals.skipped ? { label: 'Partially executed – no failures', tone: 'orange' }
         : { label: 'Completed – all test cases passed', tone: 'green' };
@@ -566,11 +589,11 @@ export async function buildQaReport(pid, { runId = null, now = Date.now() } = {}
   const executedNames = modules.filter((m) => m.executionId).map((m) => m.name);
   const fmtDate = (ms) => (ms ? dmy(ms) : null);
   const span = fmtDate(startedAt) === fmtDate(endedAt) ? fmtDate(startedAt) : `${fmtDate(startedAt)} to ${fmtDate(endedAt)}`;
-  const summary = !runs.length
+  const summary = nothingRan
     ? `No module of ${project.name} has been executed yet, so there are no results to report.`
     : [
-      `Testing of ${project.name} covered ${totals.modulesExecuted} of ${totals.modules} application module${totals.modules === 1 ? '' : 's'} (${executedNames.join(', ')}) in the ${meta.project.environment} environment${span ? ` on ${span}` : ''}.`,
-      `Of ${totals.total} test cases, ${totals.passed} passed (${totals.passPct}%) and ${totals.failed} failed${totals.skipped ? `, ${totals.skipped} were skipped` : ''}${totals.notExecuted ? `, and ${totals.notExecuted} were not executed` : ''}.`,
+      `${manual ? 'Manual testing' : 'Testing'} of ${project.name} covered ${totals.modulesExecuted} of ${totals.modules} application module${totals.modules === 1 ? '' : 's'} (${executedNames.join(', ')}) in the ${meta.project.environment} environment${span ? ` on ${span}` : manual?.dates.length ? ` on ${manual.dates.join(', ')}` : ''}.`,
+      `Of ${totals.total} test cases, ${totals.passed} passed (${totals.passPct}%) and ${totals.failed} failed${totals.skipped ? `, ${totals.skipped} were ${skippedWord}` : ''}${totals.notExecuted ? `, and ${totals.notExecuted} were not executed` : ''}.`,
       totals.failed
         ? `The failures trace back to ${linkedUnique.size} unique defect${linkedUnique.size === 1 ? '' : 's'}${unlinked.length ? `, and ${unlinked.length} failure${unlinked.length === 1 ? ' is' : 's are'} still to be investigated` : ''}. The most affected area${attention.length > 1 ? 's are' : ' is'} ${attention.filter((m) => m.failed).slice(0, 3).map((m) => m.name).join(', ')}.`
         : 'No test case failed.',
@@ -584,11 +607,11 @@ export async function buildQaReport(pid, { runId = null, now = Date.now() } = {}
   if (openHigh.length) reasons.push(`${openHigh.length} open defect${openHigh.length === 1 ? ' is' : 's are'} rated P1 or High.`);
   if (unlinked.length) reasons.push(`${unlinked.length} failed test case${unlinked.length === 1 ? ' has' : 's have'} not been investigated (no defect linked).`);
   if (totals.notExecuted) reasons.push(`${totals.notExecuted} test case${totals.notExecuted === 1 ? ' was' : 's were'} not executed.`);
-  if (totals.skipped) reasons.push(`${totals.skipped} test case${totals.skipped === 1 ? ' was' : 's were'} skipped, so ${totals.skipped === 1 ? 'its' : 'their'} behaviour is unverified.`);
+  if (totals.skipped) reasons.push(`${totals.skipped} test case${totals.skipped === 1 ? ' was' : 's were'} ${skippedWord}, so ${totals.skipped === 1 ? 'its' : 'their'} behaviour is unverified.`);
   if (modules.some((m) => !m.executionId)) reasons.push(`${modules.filter((m) => !m.executionId).map((m) => m.name).join(', ')} ${modules.filter((m) => !m.executionId).length === 1 ? 'has' : 'have'} not been tested.`);
   if (pendingClass.length) reasons.push(`${pendingClass.length} defect${pendingClass.length === 1 ? ' is' : 's are'} still pending QA classification.`);
   if (provisional.length) reasons.push(`Priorities and severities of ${provisional.length} defect${provisional.length === 1 ? '' : 's'} are proposals of the automated analysis and need QA confirmation.`);
-  const recommendation = !runs.length
+  const recommendation = nothingRan
     ? { verdict: 'Testing not completed', tone: 'grey', text: 'No executions are available; testing must be carried out before any release decision.' }
     : openTop.length
       ? { verdict: 'Not ready for release', tone: 'red', text: 'Critical or immediate-attention defects are open. Fix them, retest the affected modules and re-run this report before release.' }
@@ -610,9 +633,9 @@ export async function buildQaReport(pid, { runId = null, now = Date.now() } = {}
     const why = c.skipReason || 'no reason recorded';
     skipReasons.set(why, [...(skipReasons.get(why) ?? []), c.id]);
   }
-  for (const [why, ids] of skipReasons) additional.push(`${ids.length} test case${ids.length === 1 ? '' : 's'} skipped (${why}): ${ids.slice(0, 8).join(', ')}${ids.length > 8 ? ` and ${ids.length - 8} more` : ''}.`);
+  for (const [why, ids] of skipReasons) additional.push(`${ids.length} test case${ids.length === 1 ? '' : 's'} ${skippedWord} (${why}): ${ids.slice(0, 8).join(', ')}${ids.length > 8 ? ` and ${ids.length - 8} more` : ''}.`);
   const other = ['chromium', 'firefox', 'webkit'].filter((b) => !shipBrowsers.has(b));
-  if (runs.length && other.length) additional.push(`Cross-browser coverage: these executions ran on ${[...shipBrowsers].map(browserName).join(', ')} only; ${other.map(browserName).join(' and ')} ${other.length === 1 ? 'was' : 'were'} not tested.`);
+  if (runs.length && shipBrowsers.size && other.length) additional.push(`Cross-browser coverage: these executions ran on ${[...shipBrowsers].map(browserName).join(', ')} only; ${other.map(browserName).join(' and ')} ${other.length === 1 ? 'was' : 'were'} not tested.`);
   for (const t of accessibility.themes.filter((x) => accessibility.available && !x.available)) additional.push(`${t.label}: no accessibility scan in this theme.`);
   if (!accessibility.available) additional.push('Accessibility themes: no theme-specific scans were recorded.');
   for (const n of nd) additional.push(`${n.test}: the defect analysis classified an earlier failure as ${n.classification} (${n.reason}); re-check once the cause is addressed.`);
@@ -658,10 +681,110 @@ export async function buildQaReport(pid, { runId = null, now = Date.now() } = {}
     overall, summary, totals, modules, testCases, failures, register, figures, accessibility, comparison, observations, recommendation,
     validation: validation.sort((a, b) => ['error', 'warning', 'info'].indexOf(a.level) - ['error', 'warning', 'info'].indexOf(b.level)),
     appendix: {
-      logs: runs.map((r) => ({ executionId: r.id, module: r.moduleName, errors: r.errors ?? [], log: (r.log ?? []).slice(-200) })),
+      logs: manual ? [] : runs.map((r) => ({ executionId: r.id, module: r.moduleName, errors: r.errors ?? [], log: (r.log ?? []).slice(-200) })),
       technical: failures.filter((f) => f.technical).map((f) => ({ id: f.id, module: f.module, executionId: f.executionId, technical: f.technical, trace: f.trace })),
       scales: SCALE_MAPPING, priorities: PRIORITY_DEFINITIONS, severities: SEVERITY_DEFINITIONS, notDefects: nd,
     },
+  };
+}
+
+/** A module's defects: those recorded against it, and those that list one of its test cases. */
+export function moduleDefects(report, moduleId) {
+  const own = new Set(report.testCases.filter((t) => t.moduleId === moduleId).map((t) => t.id));
+  return report.register.filter((d) => d.moduleId === moduleId || d.tests.some((t) => own.has(t)));
+}
+
+/**
+ * The Default dashboard's data: each module with its test cases and its defects, taken from the
+ * report model so the page, the report and the defect sheet agree. Screenshot paths are relative to
+ * the workspace (served by GET /api/pipeline/file).
+ */
+export async function moduleOverview(pid) {
+  await storeFor(pid).refreshDefects();
+  const report = await buildQaReport(pid);
+  const WS = workspaceDir(pid);
+  const shots = (evidence) => [...new Set(evidence.filter((e) => e.kind === 'image').map((e) => relative(WS, e.path).split(sep).join('/')))];
+  const failed = new Map(report.failures.map((f) => [f.id, f]));
+  const label = (t) => (t.status === 'Skipped' ? 'Blocked' : t.status);
+  return {
+    generatedAt: report.meta.generatedAt,
+    modules: report.modules.map((m) => {
+      const cases = report.testCases.filter((t) => t.moduleId === m.id);
+      const defects = moduleDefects(report, m.id);
+      return {
+        id: m.id, name: m.name, status: m.status, total: m.total, passed: m.passed, failed: m.failed, blocked: m.skipped, notExecuted: m.notExecuted,
+        testCases: cases.map((t) => ({
+          id: t.id, title: t.title, priority: t.priority, status: label(t), steps: t.steps, expected: t.expected, actual: t.actual,
+          defectIds: defects.filter((d) => d.tests.includes(t.id) || t.defectIds.includes(d.id)).map((d) => d.id),
+          screenshots: shots(failed.get(t.id)?.evidence ?? []),
+        })),
+        defects: defects.map((d) => ({
+          id: d.id, title: d.title, description: d.description, severity: d.severity.value, priority: d.priority.value, status: d.status, open: d.open,
+          testCases: d.tests, screenshots: shots(d.evidence),
+        })),
+      };
+    }),
+  };
+}
+
+/**
+ * The main dashboard of a Default project, in the shape store.dashboardView() gives for Pro, filled
+ * from the stages that have run: modules (stage 2), test cases (stage 3), results (stage 4) and
+ * defects (stage 7). `testing`: the stage 4 record of pipeline.json, for when the testing ran.
+ * The trend has one bar per module tested, each showing the whole suite as it stood after it.
+ */
+export async function manualDashboard(pid, testing = null) {
+  const store = storeFor(pid);
+  await store.refreshDefects();
+  const book = store.defectBook();
+  const report = await buildQaReport(pid);
+  const manual = readManualResults(pid);
+  const build = store.appBuild();
+  const countsOf = (cases) => {
+    const c = { passed: 0, failed: 0, blocked: 0, notrun: 0 };
+    for (const t of cases) c[{ Passed: 'passed', Failed: 'failed', Skipped: 'blocked' }[t.status] ?? 'notrun'] += 1;
+    return c;
+  };
+  const rate = (c) => (c.passed + c.failed ? (c.passed / (c.passed + c.failed)) * 100 : null);
+  const info = new Map(manual.modules.map((m) => [m.id, m]));
+  const modules = report.modules.map((m) => {
+    const c = countsOf(report.testCases.filter((t) => t.moduleId === m.id));
+    return {
+      id: m.id, order: info.get(m.id)?.order ?? 999, name: m.name, icon: info.get(m.id)?.icon ?? 'Box', spec: '', total: m.total,
+      counts: c, passRate: rate(c), prevPassRate: null, lastRun: manual.runs.get(m.id)?.writtenAt ?? null, durationMs: 0,
+    };
+  });
+
+  const tested = [...manual.runs.values()].filter((r) => r.tests.length).sort((a, b) => a.writtenAt - b.writtenAt);
+  const done = new Set();
+  const trend = tested.map((r, i) => {
+    done.add(r.moduleId);
+    return {
+      runId: `Manual ${i + 1}`, module: r.moduleName, build: build.version ?? '', at: r.writtenAt,
+      counts: countsOf(report.testCases.map((t) => (done.has(t.moduleId) ? t : { status: 'Not Executed' }))),
+    };
+  });
+
+  const causes = { app: 0, script: 0, env: 0, data: 0, known: 0, triage: 0 };
+  for (const f of report.failures) causes[f.defectIds.length ? 'known' : 'triage'] += 1;
+
+  const first = tested[0]?.writtenAt ?? null;
+  const last = tested.at(-1)?.writtenAt ?? null;
+  const startedAt = testing?.since ?? testing?.startedAt ?? first;
+  const run = tested.length
+    ? {
+      runId: 'Stage 4', status: report.totals.failed ? 'failed' : 'passed', moduleId: null, module: 'All modules', scope: 'manual', target: null,
+      build: build.version ?? null, buildCode: build.code ?? null, device: report.meta.browsers.map((b) => b.name).join(', ') || null,
+      startedAt, endedAt: testing?.endedAt ?? Math.max(last, startedAt),
+      counts: countsOf(report.testCases), prevCounts: null, prevRunId: null,
+      defects: report.register.length, modulesRun: report.totals.modulesExecuted, modulesTotal: report.modules.length,
+    }
+    : null;
+
+  return {
+    sample: false, build, total: report.totals.total, executions: tested.length, modules, trend: trend.slice(-20), causes, run,
+    openDefects: book.all().filter((d) => OPEN_STATUSES.has(d.status)).length,
+    unsetDefects: book.all().filter((d) => !d.status).length,
   };
 }
 

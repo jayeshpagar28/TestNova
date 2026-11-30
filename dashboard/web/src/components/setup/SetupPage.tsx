@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  ArrowLeft, CheckCircle2, CircleAlert, Eye, EyeOff, FileImage, FileSpreadsheet, FileText, Globe, KeyRound, Layers, Link2, Loader2, Lock, Menu, NotebookPen, Palette, Plus, Rocket,
+  ArrowLeft, Camera, CheckCircle2, CircleAlert, Eye, EyeOff, FileImage, FileSpreadsheet, FileText, Globe, KeyRound, Layers, Link2, Loader2, Lock, Menu, NotebookPen, Palette, Plus, Rocket,
   ShieldAlert, ShieldCheck, Trash2, Upload, Workflow, X, type LucideIcon,
 } from 'lucide-react';
 import { Card, CardTitle } from '../Card';
@@ -10,7 +10,7 @@ import { EASE_OUT } from '../../theme';
 import { goDashboard, goPipeline, goSetup } from '../../lib/router';
 import { selectProject } from '../../data/projects';
 import { ProjectList } from './ProjectList';
-import { ApiError, BROWSERS, fmtSize, pipelineApi, setupApi, typesLabel, useProject, type Browser, type Project, type Source, type TestingType, type TestingTypeKey } from '../../data/setup';
+import { ApiError, BROWSERS, PLANS, fmtSize, pipelineApi, planLabel, setupApi, typesLabel, useProject, type Browser, type Plan, type Project, type Source, type TestingType, type TestingTypeKey } from '../../data/setup';
 
 const ACCEPT = '.pdf,.docx,.xlsx,.csv,.md,.txt,.png,.jpg,.jpeg,.gif,.webp';
 
@@ -152,6 +152,9 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
   const [browsers, setBrowsers] = useState<Browser[]>(['chromium']);
   // an empty list is Full Coverage
   const [testingTypes, setTestingTypes] = useState<TestingTypeKey[]>([]);
+  // a new project starts on Default with recording off
+  const [plan, setPlan] = useState<Plan>('default');
+  const [recording, setRecording] = useState(false);
   const [roles, setRoles] = useState<RoleForm[]>([{ name: 'Default', username: '', password: '', saved: null }]);
   const [urlCheck, setUrlCheck] = useState<{ state: 'idle' | 'checking' | 'ok' | 'bad'; text: string }>({ state: 'idle', text: '' });
   const [saving, setSaving] = useState(false);
@@ -172,6 +175,8 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
     setEnvironment(project.environment);
     setBrowsers(project.browsers);
     setTestingTypes(project.testingTypes ?? []);
+    setPlan(project.plan ?? 'pro');
+    setRecording(project.evidence?.recording ?? true);
     setRoles(project.roles.map((r) => ({ name: r.name, username: '', password: '', saved: r.credentials })));
   }, [project?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -202,6 +207,8 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
         environment: environment.trim(),
         browsers,
         testingTypes,
+        plan,
+        evidence: { screenshots: true, recording },
         roles: roles.map((r) => ({ name: r.name, username: r.username || undefined, password: r.password || undefined })),
       });
       if (fresh) {
@@ -280,6 +287,7 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
 
   const dirty = !project || name !== project.name || url !== project.url || environment !== project.environment || browsers.join() !== project.browsers.join()
     || [...testingTypes].sort().join() !== [...(project.testingTypes ?? [])].sort().join()
+    || plan !== (project.plan ?? 'pro') || recording !== (project.evidence?.recording ?? true)
     || roles.some((r) => r.username || r.password) || roles.map((r) => r.name).join() !== project.roles.map((r) => r.name).join();
   const byStatus = (st: Source['status'][]) => (project?.sources ?? []).filter((s) => st.includes(s.status)).length;
   const missingCreds = project?.roles.filter((r) => !r.credentials.username || !r.credentials.password) ?? [];
@@ -358,6 +366,29 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
             </div>
           </Card>
 
+          <Card delay={0.12} className="p-5" label="Plan">
+            <fieldset disabled={disabled} className="min-w-0">
+              <legend className="contents">
+                <CardTitle right={<Workflow size={15} className="text-ink-3" />}>Plan</CardTitle>
+              </legend>
+              <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {PLANS.map((p) => (
+                  <label
+                    key={p.id}
+                    htmlFor={`plan-${p.id}`}
+                    className={`flex cursor-pointer items-start gap-3 rounded-2xl border p-3 transition ${plan === p.id ? 'border-lilac/50 bg-lilac/10 shadow-[0_0_12px_rgb(169_156_255/0.15)]' : 'border-line bg-white/[0.02] hover:border-line-2'}`}
+                  >
+                    <input id={`plan-${p.id}`} type="radio" name="plan" className="mt-1 accent-[#a99cff]" checked={plan === p.id} onChange={() => setPlan(p.id)} aria-describedby={`plan-${p.id}-text`} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[13px] text-ink">{p.label}</span>
+                      <span id={`plan-${p.id}-text`} className="mt-0.5 block text-[11.5px] leading-snug text-ink-3">{p.text}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          </Card>
+
           <Card delay={0.15} className="p-5" label="Testing type">
             <fieldset disabled={disabled} className="min-w-0">
               <legend className="contents">
@@ -402,6 +433,18 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
                 })}
               </div>
             </fieldset>
+          </Card>
+
+          <Card delay={0.18} className="p-5" label="Evidence">
+            <CardTitle right={<Camera size={15} className="text-ink-3" />}>Evidence</CardTitle>
+            <p className="mt-1 text-[12px] text-ink-3">Defect screenshots are always captured, on both plans.</p>
+            <label htmlFor="screen-recording" className="mt-3 flex cursor-pointer items-start gap-3 rounded-2xl border border-line bg-white/[0.02] p-3">
+              <input id="screen-recording" type="checkbox" className="mt-1 accent-[#a99cff]" checked={recording} disabled={disabled} onChange={(e) => setRecording(e.target.checked)} aria-describedby="screen-recording-text" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[13px] text-ink">Enable Screen Recording</span>
+                <span id="screen-recording-text" className="mt-0.5 block text-[11.5px] leading-snug text-ink-3">Keeps a video of each failed test. Passed tests are not recorded.</span>
+              </span>
+            </label>
           </Card>
 
           <Card delay={0.2} className="p-5" label="Test login">
@@ -519,7 +562,9 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
                 <dt className="text-ink-3">URL</dt><dd className="truncate text-ink">{project.url}</dd>
                 <dt className="text-ink-3">Environment</dt><dd className="text-ink">{project.environment}</dd>
                 <dt className="text-ink-3">Browsers</dt><dd className="text-ink">{project.browsers.map((b) => BROWSERS.find((x) => x.id === b)?.label).join(', ')}</dd>
+                <dt className="text-ink-3">Plan</dt><dd className="text-ink">{planLabel(project.plan ?? 'pro')}</dd>
                 <dt className="text-ink-3">Testing type</dt><dd className="text-ink">{typesLabel(typeOptions, project.testingTypes)}</dd>
+                <dt className="text-ink-3">Recording</dt><dd className="text-ink">{project.evidence?.recording ?? true ? 'On (failed tests)' : 'Off'}</dd>
                 <dt className="text-ink-3">Roles</dt>
                 <dd className="text-ink">
                   {project.roles.map((r) => (
@@ -571,18 +616,20 @@ function StartDialog({ project, typeName, onClose }: { project: Project; typeNam
   const [authorized, setAuthorized] = useState(false);
   const [reference, setReference] = useState('');
   // the pipeline ran under another testing type: the server explains the switch, the user confirms it
-  const [switchNeeded, setSwitchNeeded] = useState(false);
+  const [switchNeeded, setSwitchNeeded] = useState<'type' | 'plan' | null>(null);
+  const isDefault = (project.plan ?? 'pro') === 'default';
   const start = async () => {
     setBusy(true);
     setError('');
     try {
       await pipelineApi.start(review, {
-        switchTestingType: switchNeeded,
+        switchTestingType: switchNeeded !== null,
         securityAuthorization: security ? { confirmed: authorized, reference: reference.trim() } : undefined,
       });
       goPipeline();
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'TESTING_TYPE_CHANGED') setSwitchNeeded(true);
+      if (e instanceof ApiError && e.code === 'TESTING_TYPE_CHANGED') setSwitchNeeded('type');
+      if (e instanceof ApiError && e.code === 'PLAN_CHANGED') setSwitchNeeded('plan');
       setError(e instanceof ApiError && e.code === 'AUTHORIZATION_REQUIRED' ? 'Tick the authorization confirmation to start Security Testing.' : (e as Error).message);
       setBusy(false);
     }
@@ -592,11 +639,11 @@ function StartDialog({ project, typeName, onClose }: { project: Project; typeNam
       <motion.div className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} />
       <motion.div role="alertdialog" aria-label="Start the AI Pipeline" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 12 }} className="fixed left-1/2 top-[16%] z-50 w-[min(480px,calc(100vw-2rem))] -translate-x-1/2 rounded-[22px] border border-line-2 bg-panel p-6">
         <h2 className="text-[16px] text-ink">Start the AI Pipeline for {project.name}?</h2>
-        <p className="mt-2 text-[12.5px] text-ink-2">Testing type: <span className="text-ink">{typeName}</span></p>
+        <p className="mt-2 text-[12.5px] text-ink-2">Plan: <span className="text-ink">{planLabel(project.plan ?? 'pro')}</span> · Testing type: <span className="text-ink">{typeName}</span></p>
         <p className="mt-2 text-[13px] leading-relaxed text-ink-2">
-          Eight AI agents run one after another against <span className="text-ink">{project.url}</span>: they read your sources, explore the application in a real browser, write the knowledge base, test plans, automation and reports.
+          {isDefault ? 'Six' : 'Eight'} AI agents run one after another against <span className="text-ink">{project.url}</span>: they read your sources, explore the application in a real browser, {isDefault ? 'write the knowledge base and test plans, test the application by hand, analyse the defects and report. No test automation is written.' : 'write the knowledge base, test plans, automation and reports.'}
           {combined
-            ? ` The run combines ${typeName}: each type's dedicated planning and testing agents run in turn and follow that type's standard, then the automation, defect analysis and report cover all of them together.`
+            ? ` The run combines ${typeName}: each type's dedicated planning and testing agents run in turn and follow that type's standard, then the ${isDefault ? '' : 'automation, '}defect analysis and report cover all of them together.`
             : typed ? ` The planning and testing agents are dedicated to ${typeName.toLowerCase()} and follow its standard, so they plan and run only those checks.` : ''} This can take a long time and uses Claude usage. You can stop it at any point.
         </p>
         <p className="mt-2 text-[12px] text-ink-3">The agents sign in with the saved test logins and follow your notes (for example, modules to skip or data not to delete).</p>
@@ -623,7 +670,7 @@ function StartDialog({ project, typeName, onClose }: { project: Project; typeNam
         <div className="mt-5 flex justify-end gap-2">
           <button onClick={onClose} className="rounded-full border border-line-2 px-4 py-1.5 text-[13px] text-ink">Cancel</button>
           <button onClick={start} disabled={busy || (security && !authorized)} className="flex items-center gap-1.5 rounded-full bg-white px-4 py-1.5 text-[13px] font-medium text-[#111] disabled:opacity-50">
-            {busy && <Loader2 size={13} className="animate-spin" />} {switchNeeded ? `Switch to ${typeName} and start` : 'Start pipeline'}
+            {busy && <Loader2 size={13} className="animate-spin" />} {switchNeeded === 'type' ? `Switch to ${typeName} and start` : switchNeeded === 'plan' ? `Switch to ${planLabel(project.plan ?? 'pro')} and start` : 'Start pipeline'}
           </button>
         </div>
       </motion.div>

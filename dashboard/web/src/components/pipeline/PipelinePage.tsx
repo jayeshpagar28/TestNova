@@ -10,7 +10,7 @@ import { Orb } from '../Orb';
 import { ThemeToggle } from '../ThemeToggle';
 import { EASE_OUT, PARTICLES } from '../../theme';
 import { goDashboard, goSetup } from '../../lib/router';
-import { ApiError, fmtElapsed, pipelineApi, usePipeline, type LogEntry, type Pipeline, type Stage, type StagePart, type StageStatus } from '../../data/setup';
+import { ApiError, fmtElapsed, pipelineApi, planLabel, usePipeline, type LogEntry, type Pipeline, type Stage, type StagePart, type StageStatus } from '../../data/setup';
 
 const PART_LABEL: Record<StagePart['key'], string> = { ui: 'UI Testing', functional: 'Functional Testing', security: 'Security Testing' };
 
@@ -645,7 +645,8 @@ export function PipelinePage({ onMenu }: { onMenu: () => void }) {
   const done = pipeline.stages.filter((s) => s.status === 'passed').length;
   const current = pipeline.stages.find((s) => s.status === 'running') ?? null;
   // energy: calm when idle, rising through the stages while one runs
-  const energy = running ? 1.6 + (done / 8) * 1.6 : pipeline.status === 'completed' ? 1.3 : 1;
+  const count = pipeline.stages.length;
+  const energy = running ? 1.6 + (done / count) * 1.6 : pipeline.status === 'completed' ? 1.3 : 1;
   const total = pipeline.startedAt ? (pipeline.endedAt ?? (running ? now : pipeline.startedAt)) - pipeline.startedAt : null;
   // with every stage passed, Start re-validates the outputs and resumes any stage that no longer holds
   const allPassed = pipeline.stages.every((s) => s.status === 'passed' || s.status === 'skipped');
@@ -666,9 +667,16 @@ export function PipelinePage({ onMenu }: { onMenu: () => void }) {
   const pending = pipeline.pendingTestingType ?? null;
   // A switch is confirmed first; a Security Testing run also needs the operator's authorization
   // (asked once per run, when the server says it is required).
+  const pendingPlan = pipeline.pendingPlan ?? null;
+  const planChange = pendingPlan === 'default'
+    ? 'The Test Generator and Test Healer are no longer run, and defect analysis and the report run again from the stage 4 testing.'
+    : 'The Test Generator and Test Healer run, then defect analysis and the report run again with their results.';
+  // the stages a testing type switch runs again, in the plan being switched to
+  const span = (pendingPlan ?? pipeline.plan) === 'default' ? 'Stages 3, 4, 7 and 8' : 'Stages 3–8';
   const start = () => call('start', async () => {
-    if (pending && !window.confirm(`Switch this pipeline to ${pending.label}?\n\nStages 3–8 run again for ${pending.label}. Their current plans, results, healing log and specs move to qa/archive/. The knowledge base, page objects, executions and defect register are kept.`)) return;
-    const opts = { switchTestingType: Boolean(pending) };
+    if (pending && !window.confirm(`Switch this pipeline to ${pending.label}${pendingPlan ? ` on the ${planLabel(pendingPlan)} plan` : ''}?\n\n${span} run again for ${pending.label}. Their current plans, results, healing log and specs move to qa/archive/. The knowledge base, page objects, executions and defect register are kept.`)) return;
+    if (!pending && pendingPlan && !window.confirm(`Switch this pipeline to the ${planLabel(pendingPlan)} plan?\n\n${planChange} Stages 1–4, files on disk and the defect register are kept.`)) return;
+    const opts = { switchTestingType: Boolean(pending || pendingPlan) };
     try {
       await pipelineApi.start(pipeline.pauseForReview, opts);
     } catch (e) {
@@ -695,7 +703,8 @@ export function PipelinePage({ onMenu }: { onMenu: () => void }) {
                 <span className={`size-1.5 rounded-full ${running ? 'live-dot bg-electric' : pipeline.status === 'completed' ? 'bg-good' : pipeline.status === 'paused' ? 'bg-warn' : pipeline.status === 'idle' ? 'bg-ink-3' : 'bg-bad'}`} />
                 {PIPELINE_LABEL[pipeline.status]}
               </span>
-              <span>{done} of 8 stages passed</span>
+              <span>{done} of {count} stages passed</span>
+              <span>Plan <span className="text-ink">{planLabel(pipeline.plan ?? 'pro')}</span></span>
               <span>Testing type <span className="text-ink">{pipeline.testingTypeLabel ?? 'Full Coverage (Current Behaviour)'}</span></span>
               <span>Elapsed <span className="text-ink">{fmtElapsed(total)}</span></span>
               {pipeline.engine && <span>{pipeline.engine === 'sdk' ? 'Claude Agent SDK' : 'claude CLI'}</span>}
@@ -714,7 +723,7 @@ export function PipelinePage({ onMenu }: { onMenu: () => void }) {
               ) : (
                 <motion.button whileHover={canStart ? { scale: 1.03 } : undefined} whileTap={canStart ? { scale: 0.97 } : undefined} onClick={start} disabled={!canStart || !!busy} className="flex items-center gap-2 rounded-full bg-white px-4 py-2 text-[13px] font-medium text-[#111] disabled:opacity-40">
                   {busy === 'start' ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} fill="currentColor" />}
-                  {pending ? `Switch to ${pending.label} and start` : pipeline.status === 'idle' ? 'Start pipeline' : allPassed ? 'Verify and continue' : 'Continue pipeline'}
+                  {pending ? `Switch to ${pending.label} and start` : pendingPlan ? `Switch to ${planLabel(pendingPlan)} and start` : pipeline.status === 'idle' ? 'Start pipeline' : allPassed ? 'Verify and continue' : 'Continue pipeline'}
                 </motion.button>
               )}
             </div>
@@ -740,7 +749,15 @@ export function PipelinePage({ onMenu }: { onMenu: () => void }) {
             <TriangleAlert size={14} className="mt-0.5 shrink-0 text-warn" />
             <span>
               This pipeline ran as <span className="font-medium">{pipeline.testingTypeLabel}</span>; the project is now <span className="font-medium">{pending.label}</span>.
-              Starting switches it: stages 3–8 run again for {pending.label}, their current outputs move to qa/archive/, and the knowledge base, executions and defect register are kept.
+              Starting switches it: {span.toLowerCase()} run again for {pending.label}{pendingPlan && <> on the {planLabel(pendingPlan)} plan</>}, their current outputs move to qa/archive/, and the knowledge base, executions and defect register are kept.
+            </span>
+          </p>
+        )}
+        {!pending && pendingPlan && !running && (
+          <p role="status" className="flex items-start gap-2 rounded-xl border border-warn/40 bg-warn/10 px-3 py-2 text-[12.5px] text-ink">
+            <TriangleAlert size={14} className="mt-0.5 shrink-0 text-warn" />
+            <span>
+              This pipeline ran on the <span className="font-medium">{planLabel(pipeline.plan ?? 'pro')}</span> plan; the project is now <span className="font-medium">{planLabel(pendingPlan)}</span>. Starting switches it. {planChange}
             </span>
           </p>
         )}
@@ -760,13 +777,13 @@ export function PipelinePage({ onMenu }: { onMenu: () => void }) {
             <div className="relative mt-2">
               <Orb energy={energy} />
               <div className="pointer-events-none absolute inset-x-0 bottom-3 text-center">
-                <p className="text-[26px] font-light tabular-nums text-ink">{done}<span className="text-ink-3">/8</span></p>
+                <p className="text-[26px] font-light tabular-nums text-ink">{done}<span className="text-ink-3">/{count}</span></p>
               </div>
             </div>
             <p className="mt-1 text-center text-[12.5px] text-ink-2">
               {current ? <>Stage {current.n} · <span className="text-ink">{current.name}</span></> : PIPELINE_LABEL[pipeline.status]}
             </p>
-            <ol className="mt-4 grid w-full grid-cols-8 gap-1" aria-label="Stage progress">
+            <ol className="mt-4 grid w-full gap-1" style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }} aria-label="Stage progress">
               {pipeline.stages.map((s) => (
                 <li key={s.n} title={`${s.n}. ${s.name}: ${STATUS[s.status].label}`} className={`h-1.5 rounded-full ${s.status === 'running' ? 'live-dot bg-electric' : STATUS[s.status].dot} ${s.status === 'waiting' ? 'opacity-30' : ''}`} />
               ))}

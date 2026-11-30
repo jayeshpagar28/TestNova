@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dmy } from './formats.mjs';
-import { NOT_PROVIDED, NO_COVERAGE, NO_EVIDENCE } from './qa-report.mjs';
+import { NOT_PROVIDED, NO_COVERAGE, NO_EVIDENCE, moduleDefects } from './qa-report.mjs';
 
 const require = createRequire(import.meta.url);
 const ExcelJS = require('exceljs');
@@ -144,7 +144,7 @@ export function reportHtml(r) {
     ['Overall testing status', badge(r.overall.label, r.overall.tone)],
     ['QA recommendation', `${badge(r.recommendation.verdict, r.recommendation.tone)}<br>${esc(r.recommendation.text)}`],
     ['Modules tested', `${t.modulesExecuted} of ${t.modules}`],
-    ['Total test cases', t.total], ['Passed', `${t.passed} (${pctText(t.passPct)})`], ['Failed', `${t.failed} (${pctText(t.failPct)})`], ['Skipped', t.skipped], ['Not executed', t.notExecuted],
+    ['Total test cases', t.total], ['Passed', `${t.passed} (${pctText(t.passPct)})`], ['Failed', `${t.failed} (${pctText(t.failPct)})`], [r.meta.manual ? 'Blocked' : 'Skipped', t.skipped], ['Not executed', t.notExecuted],
     ['Unique defects', `${t.uniqueDefects} in the register · ${t.openDefects} open · ${t.defectsLinkedToFailures} behind the failures in this report`],
   ])}
   <p class="muted small">${esc(r.meta.definitions.passPct)} ${esc(r.meta.definitions.defects)}</p>
@@ -161,7 +161,7 @@ export function reportHtml(r) {
     <div class="card"><b style="color:${TONES.green.fg}">${t.passed}</b><span>Passed · ${pctText(t.passPct)}</span></div>
     <div class="card"><b style="color:${TONES.red.fg}">${t.failed}</b><span>Failed · ${pctText(t.failPct)}</span></div>
     <div class="card"><b style="color:${TONES.blue.fg}">${t.uniqueDefects}</b><span>Unique defects (${t.openDefects} open)</span></div>
-    <div class="card"><b style="color:${TONES.orange.fg}">${t.skipped}</b><span>Skipped</span></div>
+    <div class="card"><b style="color:${TONES.orange.fg}">${t.skipped}</b><span>${r.meta.manual ? 'Blocked' : 'Skipped'}</span></div>
     <div class="card"><b style="color:${TONES.grey.fg}">${t.notExecuted}</b><span>Not executed</span></div>
     <div class="card"><b>${t.failedLinked}</b><span>Failures linked to a defect</span></div>
     <div class="card"><b style="color:${t.failedUnlinked ? TONES.red.fg : 'inherit'}">${t.failedUnlinked}</b><span>Failures not linked</span></div>
@@ -169,7 +169,7 @@ export function reportHtml(r) {
   ${outcomeBar(t)}${legend}
   <p class="muted small">Failed test cases and defects are counted separately: several failed test cases can come from one defect, and one test case can be affected by several defects.</p>
   <h3>2.1 Module-wise summary</h3>
-  ${table(['Module', 'Total cases', 'Passed', 'Failed', 'Skipped', 'Not executed', 'Pass %', 'Defects', 'Status'],
+  ${table(['Module', 'Total cases', 'Passed', 'Failed', r.meta.manual ? 'Blocked' : 'Skipped', 'Not executed', 'Pass %', 'Defects', 'Status'],
     r.modules.map((m) => [esc(m.name), m.total, m.passed, m.failed, m.skipped, m.notExecuted, pctText(m.passPct), m.defectIds.length, badge(m.status.label, m.status.tone)])
       .concat([[`<b>All modules</b>`, `<b>${t.total}</b>`, `<b>${t.passed}</b>`, `<b>${t.failed}</b>`, `<b>${t.skipped}</b>`, `<b>${t.notExecuted}</b>`, `<b>${pctText(t.passPct)}</b>`, `<b>${t.defectsLinkedToFailures}</b>`, '']]),
     { num: [1, 2, 3, 4, 5, 6, 7] })}
@@ -186,7 +186,7 @@ export function reportHtml(r) {
       ? [esc(x.label), x.tests, x.passed, x.failed, x.notTested, esc(x.defects.join(', ') || 'None')]
       : [esc(x.label), `<span class="muted">${NO_COVERAGE}</span>`, '—', '—', '—', '—']), { num: [1, 2, 3, 4] })}
        <p class="muted small">${esc(r.accessibility.basis)} ${r.accessibility.testCases} test case${r.accessibility.testCases === 1 ? '' : 's'} scanned in at least one theme (${r.accessibility.scans} scans). "Not tested" counts those test cases with no scan in that theme.</p>`
-    : `<div class="callout info">${NO_COVERAGE}: the executions in this report kept no theme-specific accessibility scans.</div>`}
+    : `<div class="callout info">${NO_COVERAGE}: ${r.meta.manual ? 'manual testing records no automated theme scans.' : 'the executions in this report kept no theme-specific accessibility scans.'}</div>`}
   <h3>2.4 Comparison with the previous execution</h3>
   ${r.comparison.available
     ? `${table(['Module', 'Previous execution', 'Pass %', 'This execution', 'Pass %', 'Change', 'Fixed tests', 'New failures'], r.comparison.modules.map((m) => [
@@ -251,7 +251,7 @@ export function reportHtml(r) {
         ['Business impact', `${esc(f.impact)}${f.impactBasis ? ` <span class="muted small">(based on the ${esc(f.impactBasis)})</span>` : ''}`],
         ['Associated defect', f.defectLinks.length ? f.defectLinks.map((l) => `<b>${esc(l.id)}</b> ${esc(l.title)} <span class="muted small">(${esc(l.label)})</span>`).join('<br>') : badge(f.defectNote, 'red')],
         ['Screenshot / evidence', `${figRefs(f.evidence)}${f.evidence.some((e) => e.kind === 'video') ? ` · screen recording kept with execution ${esc(f.executionId)}` : ''}`],
-        ['Execution status', `Failed in ${esc(f.executionId)}${f.retried ? ' (also failed on retry)' : ''} · technical details: Appendix A.${i + 1}`],
+        ['Execution status', r.meta.manual ? 'Failed in manual testing' : `Failed in ${esc(f.executionId)}${f.retried ? ' (also failed on retry)' : ''} · technical details: Appendix A.${i + 1}`],
         ...(f.unresolvedTags.length ? [['Note', `The test names ${esc(f.unresolvedTags.join(', '))}, which is not in the defect register.`]] : []),
         ...(f.analysis.length ? [['Earlier analysis', f.analysis.map(esc).join('<br>')]] : []),
       ])}
@@ -432,7 +432,7 @@ export async function reportExcel(r) {
     ['Summary', r.summary], ['Overall testing status', r.overall.label], ['QA recommendation', `${r.recommendation.verdict}. ${r.recommendation.text}`],
     ...r.recommendation.reasons.map((x, i) => [i ? '' : 'Reasons', x]), ['', ''],
     ['Total modules tested', `${t.modulesExecuted} of ${t.modules}`], ['Total test cases', t.total], ['Passed test cases', t.passed], ['Failed test cases', t.failed],
-    ['Skipped test cases', t.skipped], ['Not executed test cases', t.notExecuted], ['Pass %', t.passPct == null ? '—' : t.passPct / 100], ['Failure %', t.failPct == null ? '—' : t.failPct / 100],
+    [r.meta.manual ? 'Blocked test cases' : 'Skipped test cases', t.skipped], ['Not executed test cases', t.notExecuted], ['Pass %', t.passPct == null ? '—' : t.passPct / 100], ['Failure %', t.failPct == null ? '—' : t.failPct / 100],
     ['Total unique defects', t.uniqueDefects], ['Open defects', t.openDefects], ['Defects behind the failures', t.defectsLinkedToFailures], ['Failures not linked to a defect', t.failedUnlinked],
     ['', ''], ['Definitions', `${r.meta.definitions.passPct} ${r.meta.definitions.defects}`], ['Data validation', `${r.validation.filter((v) => v.level !== 'info').length} issue(s); see the Data Validation sheet.`],
     ['Report fingerprint', r.meta.fingerprint],
@@ -451,7 +451,7 @@ export async function reportExcel(r) {
   // 2. Module Summary
   const mods = sheetTable(wb, 'Module Summary', [
     { header: 'Module', key: 'name', width: 26 }, { header: 'Total Cases', key: 'total', width: 11 }, { header: 'Passed', key: 'passed', width: 9 }, { header: 'Failed', key: 'failed', width: 9 },
-    { header: 'Skipped', key: 'skipped', width: 9 }, { header: 'Not Executed', key: 'notExecuted', width: 12 }, { header: 'Pass %', key: 'passPct', width: 9 }, { header: 'Defects', key: 'defects', width: 9 },
+    { header: r.meta.manual ? 'Blocked' : 'Skipped', key: 'skipped', width: 9 }, { header: 'Not Executed', key: 'notExecuted', width: 12 }, { header: 'Pass %', key: 'passPct', width: 9 }, { header: 'Defects', key: 'defects', width: 9 },
     { header: 'Status', key: 'status', width: 18 }, { header: 'Defect IDs', key: 'ids', width: 40 }, { header: 'Execution ID', key: 'run', width: 22 }, { header: `Executed (${zone})`, key: 'at', width: 20 }, { header: 'Summary', key: 'explanation', width: 80 },
   ], [
     ...r.modules.map((m) => ({ name: m.name, total: m.total, passed: m.passed, failed: m.failed, skipped: m.skipped, notExecuted: m.notExecuted, passPct: m.passPct == null ? null : Math.round(m.passPct * 10) / 1000, defects: m.defectIds.length, status: m.status.label, ids: m.defectIds.join(', '), run: m.executionId ?? 'Not executed', at: m.executedAt ? local(m.executedAt) : null, explanation: m.explanation })),
@@ -556,7 +556,16 @@ export async function reportExcel(r) {
 const PENDING = () => 'Pending QA Classification';
 
 /** The defect register on its own (the stage 7 defect sheet and the "Defect Sheet" download). */
-export async function registerExcel(r) {
+export async function registerExcel(report, { moduleId = null } = {}) {
+  let r = report;
+  if (moduleId) {
+    // that module's defects, and only the screenshots they refer to
+    const register = moduleDefects(report, moduleId);
+    const ids = new Set(register.map((d) => d.id));
+    const used = new Set(register.flatMap((d) => d.evidence.map((e) => e.figure)).filter(Boolean));
+    const figures = report.figures.filter((f) => used.has(f.n)).map((f) => ({ ...f, defectIds: (f.defectIds ?? []).filter((id) => ids.has(id)) }));
+    r = { ...report, register, figures };
+  }
   const full = await reportExcel(r);
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(full);

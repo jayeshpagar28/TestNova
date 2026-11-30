@@ -37,7 +37,7 @@ export interface RunSummary {
   runId: string;
   /** what was run: a module name, or "All modules" for a regression */
   module: string;
-  scope: 'module' | 'test' | 'regression';
+  scope: 'module' | 'test' | 'regression' | 'manual';
   /** the single test's id when scope is "test" */
   target: string | null;
   build: string | null;

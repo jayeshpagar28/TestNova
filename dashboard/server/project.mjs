@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { activeProjectId, isProjectId, workspaceDir } from './workspace.mjs';
 import { typeKeys } from './testing-types.mjs';
+import { evidenceOf, planOf } from './plan.mjs';
 
 const BROWSERS = ['chromium', 'firefox', 'webkit'];
 
@@ -33,6 +34,8 @@ export function projectConfig(pid) {
     environment: file.environment ?? 'QA',
     browsers: browsers.length ? browsers : ['chromium'],
     testingTypes: typeKeys(file.testingTypes ?? file.testingType),
+    plan: planOf(file.plan),
+    evidence: evidenceOf(file.evidence),
   };
 }
 

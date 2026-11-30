@@ -148,10 +148,10 @@ function Stat({ label, value, sub, tone, onClick }: { label: string; value: Reac
 }
 
 /** Passed / failed / skipped / not executed as one bar, each part labelled on hover and in the legend. */
-function OutcomeBar({ c }: { c: { total: number; passed: number; failed: number; skipped: number; notExecuted: number } }) {
+function OutcomeBar({ c, skippedLabel = 'Skipped' }: { skippedLabel?: string; c: { total: number; passed: number; failed: number; skipped: number; notExecuted: number } }) {
   const parts = [
     { k: 'Passed', n: c.passed, cls: 'bg-good' }, { k: 'Failed', n: c.failed, cls: 'bg-bad' },
-    { k: 'Skipped', n: c.skipped, cls: 'bg-warn' }, { k: 'Not executed', n: c.notExecuted, cls: 'bg-ink-3' },
+    { k: skippedLabel, n: c.skipped, cls: 'bg-warn' }, { k: 'Not executed', n: c.notExecuted, cls: 'bg-ink-3' },
   ];
   return (
     <div>
@@ -218,7 +218,7 @@ function Overview({ r }: { r: QaReport }) {
         <Stat label="Test cases" value={t.total} sub={`${t.modulesExecuted} of ${t.modules} modules`} />
         <Stat label="Passed" value={t.passed} sub={pct(t.passPct)} tone="green" />
         <Stat label="Failed" value={t.failed} sub={pct(t.failPct)} tone="red" onClick={() => goReport('failed')} />
-        <Stat label="Skipped" value={t.skipped} tone="orange" />
+        <Stat label={r.meta.manual ? 'Blocked' : 'Skipped'} value={t.skipped} tone="orange" />
         <Stat label="Not executed" value={t.notExecuted} tone="grey" />
         <Stat label="Unique defects" value={t.uniqueDefects} sub={`${t.openDefects} open`} tone="blue" onClick={() => goReport('defects')} />
         <Stat label="Open defects" value={t.openDefects} tone={t.openDefects ? 'red' : 'green'} onClick={() => goReport('defects', { status: 'open' })} />
@@ -227,12 +227,12 @@ function Overview({ r }: { r: QaReport }) {
 
       <Card className="p-5">
         <CardTitle right={<span className="text-[11.5px] text-ink-3">{r.meta.definitions.passPct}</span>}>Module-wise summary</CardTitle>
-        <div className="mt-3"><OutcomeBar c={t} /></div>
+        <div className="mt-3"><OutcomeBar c={t} skippedLabel={r.meta.manual ? 'Blocked' : 'Skipped'} /></div>
         <div className="mt-4 overflow-x-auto">
           <table className="w-full min-w-[760px] text-[12.5px]">
             <caption className="sr-only">Test results per module</caption>
             <thead><tr className="border-b border-line text-left text-[11.5px] text-ink-3">
-              {['Module', 'Total', 'Passed', 'Failed', 'Skipped', 'Not executed', 'Pass %', 'Defects', 'Status'].map((h, i) => <th key={h} scope="col" className={`py-2 pr-3 font-normal ${i && i < 8 ? 'text-right' : ''}`}>{h}</th>)}
+              {['Module', 'Total', 'Passed', 'Failed', r.meta.manual ? 'Blocked' : 'Skipped', 'Not executed', 'Pass %', 'Defects', 'Status'].map((h, i) => <th key={h} scope="col" className={`py-2 pr-3 font-normal ${i && i < 8 ? 'text-right' : ''}`}>{h}</th>)}
             </tr></thead>
             <tbody>
               {r.modules.map((m) => (

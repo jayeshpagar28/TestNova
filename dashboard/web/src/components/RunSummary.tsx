@@ -51,14 +51,14 @@ function Column({ title, icon: Icon, rows, delay }: { title: string; icon: typeo
   );
 }
 
-const SCOPE = { regression: 'Regression', module: 'Module', test: 'Single test' } as const;
+const SCOPE = { regression: 'Regression', module: 'Module', test: 'Single test', manual: 'Manual testing' } as const;
 
-export function RunSummary({ run, sample, delay }: { run: Run | null; sample: boolean; delay: number }) {
+export function RunSummary({ run, sample, delay, empty = 'No execution has finished yet. Open a module and run it.' }: { run: Run | null; sample: boolean; delay: number; empty?: string }) {
   if (!run) {
     return (
       <Card delay={delay} className="flex h-full flex-col p-5" label="Latest run summary">
         <h2 className="text-[15px] font-medium text-ink">Latest Run Summary</h2>
-        <p className="m-auto py-10 text-center text-[13px] text-ink-3">No execution has finished yet. Open a module and run it.</p>
+        <p className="m-auto py-10 text-center text-[13px] text-ink-3">{empty}</p>
       </Card>
     );
   }
@@ -84,10 +84,10 @@ export function RunSummary({ run, sample, delay }: { run: Run | null; sample: bo
     },
   ];
   const metrics: Row[] = [
-    { label: 'Total tests', sub: sample || run.scope === 'regression' ? 'Across all modules' : 'In this execution', value: String(total) },
+    { label: 'Total tests', sub: sample || run.scope === 'regression' || run.scope === 'manual' ? 'Across all modules' : 'In this execution', value: String(total) },
     { label: 'Passed', sub: vs, value: String(c.passed), pill: pill(c.passed, p?.passed) },
     { label: 'Failed', sub: vs, value: String(c.failed), pill: pill(c.failed, p?.failed, true) },
-    { label: 'Blocked', sub: 'Prerequisite failed', value: String(c.blocked), pill: pill(c.blocked, p?.blocked, true) },
+    { label: 'Blocked', sub: run.scope === 'manual' ? 'Could not be executed' : 'Prerequisite failed', value: String(c.blocked), pill: pill(c.blocked, p?.blocked, true) },
     { label: 'Pass rate', sub: 'Passed ÷ executed', value: rNow == null ? '—' : `${rNow.toFixed(1)}%`, pill: rNow != null && rPrev != null ? <DeltaPill value={rNow - rPrev} /> : undefined },
   ];
 

@@ -46,6 +46,19 @@ export const typesLabel = (options: TestingTypeOption[], keys: TestingTypeKey[] 
     ? options.filter((o) => o.key && keys.includes(o.key)).map((o) => o.label).join(' + ') || keys.join(' + ')
     : options.find((o) => o.key === null)?.label ?? 'Full Coverage (Current Behaviour)';
 
+export type Plan = 'default' | 'pro';
+export const PLANS: { id: Plan; label: string; text: string }[] = [
+  { id: 'default', label: 'Default', text: 'Business analysis, test planning, human-like testing, defect analysis and the QA report. No test automation.' },
+  { id: 'pro', label: 'Pro', text: 'The full 8-stage pipeline, including the Playwright automation and the Test Healer runs.' },
+];
+export const planLabel = (plan: Plan) => PLANS.find((p) => p.id === plan)?.label ?? plan;
+
+/** Failure screenshots are always captured; recording keeps a video of failed tests. */
+export interface Evidence {
+  screenshots: true;
+  recording: boolean;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -53,6 +66,8 @@ export interface Project {
   environment: string;
   browsers: Browser[];
   testingTypes?: TestingTypeKey[];
+  plan: Plan;
+  evidence: Evidence;
   roles: Role[];
   sources: Source[];
   createdAt: string;
@@ -105,6 +120,10 @@ export interface Pipeline {
   testingTypeLabel: string;
   /** The project's testing types were changed after this run started; Start offers the switch. */
   pendingTestingType?: { keys: TestingTypeKey[]; label: string } | null;
+  /** The run's plan: `stages` holds only that plan's stages. */
+  plan?: Plan;
+  /** The project's plan was changed after this run started; Start offers the switch. */
+  pendingPlan?: Plan | null;
   /** Is a Claude account connected on the server's PC? null: it cannot be told, nothing is blocked. */
   claude?: { connected: boolean | null; via?: string };
   /** Security Testing: who confirmed the authorization, when, and for what. */
@@ -145,7 +164,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 export const setupApi = {
   project: () => call<{ project: Project | null; canControl: boolean; testingTypes?: TestingTypeOption[] }>('GET', 'project'),
   checkUrl: (url: string) => call<{ reachable: boolean; status: number | null; error?: string; ms: number; finalUrl?: string }>('POST', 'project/check-url', { url }),
-  save: (body: { id?: string; name: string; url: string; environment: string; browsers: Browser[]; testingTypes: TestingTypeKey[]; roles: { name: string; username?: string; password?: string }[] }) =>
+  save: (body: { id?: string; name: string; url: string; environment: string; browsers: Browser[]; testingTypes: TestingTypeKey[]; plan: Plan; evidence: Evidence; roles: { name: string; username?: string; password?: string }[] }) =>
     call<Project>('POST', 'project', body),
   addFile: (name: string, data: string) => call<Source>('POST', 'project/sources', { kind: 'file', name, data }),
   addLink: (url: string) => call<Source>('POST', 'project/sources', { kind: 'link', url }),

@@ -104,7 +104,7 @@ export function ProjectList({ fresh }: { fresh: boolean }) {
                   </span>
                   <span className="block truncate text-[11.5px] text-ink-3">{p.url} · {p.environment}</span>
                   <span className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-ink-2">
-                    <span className="flex items-center gap-1.5"><span className={`size-1.5 rounded-full ${dot.cls}`} />{dot.label}{p.pipeline.status !== 'completed' && p.pipeline.passed ? ` · ${p.pipeline.passed}/8` : ''}</span>
+                    <span className="flex items-center gap-1.5"><span className={`size-1.5 rounded-full ${dot.cls}`} />{dot.label}{p.pipeline.status !== 'completed' && p.pipeline.passed ? ` · ${p.pipeline.passed}/${p.pipeline.total ?? 8}` : ''}</span>
                     <span>{p.tests} tests</span>
                     <span>{p.executions} executions</span>
                     {p.lastRun && <span>last {dateTime(new Date(p.lastRun))}</span>}

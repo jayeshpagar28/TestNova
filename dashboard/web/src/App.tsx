@@ -21,6 +21,7 @@ import { SetupPage } from './components/setup/SetupPage';
 import { PipelinePage } from './components/pipeline/PipelinePage';
 import { ReportPage } from './components/report/ReportPage';
 import { Card } from './components/Card';
+import { DefaultModulePage } from './components/default/DefaultModulePage';
 import { Workflow } from 'lucide-react';
 import { setupApi, usePipeline } from './data/setup';
 import { currentProjectId, useProjects } from './data/projects';
@@ -39,6 +40,8 @@ export default function App() {
   const catalogue = useCatalogue();
   const { projects, canControl: canControlProjects } = useProjects();
   const project = projects?.find((p) => p.id === currentProjectId()) ?? null;
+  // a Default plan project has its own module page, and no automation to run
+  const isDefault = project?.plan === 'default';
   const { pipeline } = usePipeline();
   // The first screen after the intro is Setup whenever no project is configured.
   const [hasProject, setHasProject] = useState<boolean | null>(null);
@@ -55,7 +58,9 @@ export default function App() {
   // A full regression in the browser: one execution per module, in run order (server/runner.mjs).
   const regression = data?.regression ?? null;
   const runningIndex = regression ? Math.min(regression.index, modules.length - 1) : null;
-  const regressionBlocked = !data
+  const regressionBlocked = isDefault && !regression
+    ? 'The Default plan has no test automation to run'
+    : !data
     ? 'Loading…'
     : data.sample
       ? 'The TestNova server is not running. Start it with npm run dashboard.'
@@ -121,6 +126,8 @@ export default function App() {
               <PipelinePage onMenu={() => setDrawer(true)} />
             ) : route.page === 'report' ? (
               <ReportPage tab={route.tab} params={route.params} onMenu={() => setDrawer(true)} />
+            ) : isDefault && route.page === 'module' ? (
+              <DefaultModulePage key={route.id} id={route.id} onMenu={() => setDrawer(true)} />
             ) : route.page === 'module' ? (
               <ModulePage key={route.id} id={route.id} onMenu={() => setDrawer(true)} />
             ) : route.page === 'regression' ? (
@@ -132,7 +139,7 @@ export default function App() {
                 onRegression={onRegression}
                 blocked={regressionBlocked}
               />
-            ) : !data ? (
+            ) : !data || (!data.sample && projects === null) ? (
               <p className="py-20 text-center text-[13px] text-ink-3">Loading results…</p>
             ) : (
               <>
@@ -155,7 +162,9 @@ export default function App() {
                       <div className="min-w-0 flex-1">
                         <p className="text-[16px] text-ink">{hasProject ? 'The dashboard fills in when the AI Pipeline finishes' : 'Set up a project to begin'}</p>
                         <p className="mt-1 text-[12.5px] text-ink-2">
-                          {hasProject
+                          {hasProject && isDefault
+                            ? 'Modules come from the knowledge base, test cases from the test plan, results from the human-like testing. Nothing is shown until it has been measured.'
+                            : hasProject
                             ? 'Modules come from the knowledge base, tests from the generated automation, results from real executions. Nothing is shown until it has been measured.'
                             : 'Add the application URL, a test login and your knowledge sources; then the AI Pipeline builds everything this dashboard shows.'}
                         </p>
@@ -185,10 +194,10 @@ export default function App() {
 
                 <div className="grid grid-cols-1 gap-4 2xl:grid-cols-12">
                   <div id="regression-flow" className="2xl:col-span-7">
-                    <RegressionFlow modules={data.modules} build={data.build} total={total} runningIndex={runningIndex} outcomes={regression?.modules.map((m) => m.status)} delay={1.05} />
+                    <RegressionFlow modules={data.modules} build={data.build} total={isDefault ? data.modules.reduce((n, m) => n + m.total, 0) : total} runningIndex={runningIndex} outcomes={regression?.modules.map((m) => m.status)} delay={1.05} />
                   </div>
                   <div className="2xl:col-span-5">
-                    <RunSummary run={data.run} sample={data.sample} delay={1.15} />
+                    <RunSummary run={data.run} sample={data.sample} delay={1.15} empty={isDefault ? 'No test case has a result yet. Results appear once the AI Pipeline reaches Human-Like Testing Heuristics.' : undefined} />
                   </div>
                 </div>
               </>

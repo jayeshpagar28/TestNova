@@ -19,12 +19,13 @@ import {
   activeRegression, activeRun, deviceStatus, onRegressionChange, onRunChange, recoverInterrupted, startRegression, startRun, stopRegression, stopRun,
 } from './runner.mjs';
 import { reportsFor } from './reports.mjs';
-import { buildQaReport, forWeb } from './qa-report.mjs';
+import { buildQaReport, forWeb, manualDashboard, moduleOverview } from './qa-report.mjs';
 
 /** Who made a change, for the defect history: the signed-in member, else this PC. */
 const actor = (req) => req.who?.email ?? 'This PC';
 import { startSync, syncNow, syncStatus } from './supabase.mjs';
 import { OPERATOR_ROUTES, authConfig, identify, sessionCookie, startSession } from './auth.mjs';
+import { inPlan, planStages } from './plan.mjs';
 import { MAX_UPLOAD, addFile, addLink, addNote, checkUrl, projectView, removeSource, saveProject } from './knowledge.mjs';
 import {
   approveStage, followForeignRuns, loadState, onPipeline, pipelineBusy, readStageFile, recoverPipeline, restartPipeline, retryStage, setReview, skipStage, stageLog, startPipeline, stopPipeline,
@@ -135,8 +136,8 @@ function projectList() {
     const cat = readCatalogue(id);
     const runs = storeFor(id).allRuns();
     return {
-      id, name: p.name, url: p.url, environment: p.environment, browsers: p.browsers, testingTypes: p.testingTypes, createdAt: p.createdAt, updatedAt: p.updatedAt,
-      pipeline: { status: pipelineBusy(id) ? 'running' : (state?.status ?? 'idle'), current: state?.current ?? null, passed: state?.stages.filter((x) => x.status === 'passed').length ?? 0 },
+      id, name: p.name, url: p.url, environment: p.environment, browsers: p.browsers, testingTypes: p.testingTypes, plan: p.plan, createdAt: p.createdAt, updatedAt: p.updatedAt,
+      pipeline: { status: pipelineBusy(id) ? 'running' : (state?.status ?? 'idle'), current: state?.current ?? null, passed: state?.stages.filter((x) => x.status === 'passed' && inPlan(state.plan, x.n)).length ?? 0, total: planStages(state?.plan).length },
       modules: cat.modules.length, tests: cat.modules.reduce((n, m) => n + m.tests.length, 0),
       executions: runs.filter(finished).length, lastRun: runs[0]?.endedAt ?? runs[0]?.startedAt ?? null,
       running: Boolean(activeRun(id) || activeRegression(id)),
@@ -192,6 +193,10 @@ async function mutate(req, res, [head, id, sub], url) {
     const sent = 'testingTypes' in body ? body.testingTypes : 'testingType' in body ? body.testingType : undefined;
     if (body.id && sent !== undefined && pipelineBusy(body.id) && !sameTypes(parseTestingTypes(sent), projectView(body.id)?.testingTypes)) {
       return reply(res, 409, { error: 'The AI Pipeline is running for this project. Stop it, or wait for it to finish, before changing the testing types.' });
+    }
+    // the same for the plan: it decides which stages a run goes through
+    if (body.id && body.plan !== undefined && pipelineBusy(body.id) && body.plan !== projectView(body.id)?.plan) {
+      return reply(res, 409, { error: 'The AI Pipeline is running for this project. Stop it, or wait for it to finish, before changing the plan.' });
     }
     const saved = await saveProject(body);
     broadcast({ type: 'projects' });
@@ -266,12 +271,16 @@ async function mutate(req, res, [head, id, sub], url) {
   return reply(res, 404, { error: 'Not found' });
 }
 
-async function report(res, pid, id, format) {
+async function report(res, pid, id, format, moduleId = null) {
   const store = storeFor(need(pid));
-  const { consolidatedExcel, consolidatedPdf, defectSheet, hasExecutions, runExcel, runPdf } = reportsFor(pid);
+  const { consolidatedExcel, consolidatedPdf, defectSheet, moduleDefectSheet, hasExecutions, runExcel, runPdf } = reportsFor(pid);
   const project = safeName(projectView(pid)?.name ?? pid);
   await store.refreshDefects();
   // the defect sheet needs no execution: it is every defect the project has recorded
+  if (id === 'defects' && moduleId) {
+    const { name, buffer } = await moduleDefectSheet(moduleId);
+    return download(res, buffer, XLSX, `TestNova_${project}_${safeName(name)}_Defect_Report.xlsx`);
+  }
   if (id === 'defects') return download(res, await defectSheet(), XLSX, `TestNova_${project}_Defect_Sheet.xlsx`);
   if (id === 'consolidated') {
     if (!hasExecutions()) return reply(res, 409, { error: 'No module of this project has been executed yet.' });
@@ -371,7 +380,9 @@ async function route(req, res, url) {
     if (!pid) return reply(res, 200, { ...EMPTY_DASHBOARD, projectId: null, device: await deviceStatus(null), active: null, regression: null, canControl: req.canOperate });
     const store = storeFor(pid);
     await store.refreshDefects();
-    return reply(res, 200, { ...store.dashboardView(), projectId: pid, device: await deviceStatus(pid), active: activeRun(pid), regression: activeRegression(pid), canControl: req.canOperate });
+    // Default runs no automation: the same dashboard, filled from the stages it did run
+    const view = projectView(pid)?.plan === 'default' ? await manualDashboard(pid, loadState(pid)?.stages[3]) : store.dashboardView();
+    return reply(res, 200, { ...view, projectId: pid, device: await deviceStatus(pid), active: activeRun(pid), regression: activeRegression(pid), canControl: req.canOperate });
   }
   const store = storeFor(need(pid));
   if (head === 'modules' && id) {
@@ -403,7 +414,12 @@ async function route(req, res, url) {
     res.writeHead(200, { 'content-type': MEDIA[extname(file)] ?? 'application/octet-stream' });
     return createReadStream(file).pipe(res);
   }
-  if (head === 'reports' && id) return report(res, pid, id, url.searchParams.get('format'));
+  if (head === 'reports' && id) return report(res, pid, id, url.searchParams.get('format'), url.searchParams.get('module'));
+  // the Default dashboard: modules with their manual test cases, defects and screenshots
+  if (head === 'module-reports') {
+    if (projectView(need(pid))?.plan !== 'default') return reply(res, 404, { error: 'Module reports belong to the Default plan.' });
+    return reply(res, 200, await moduleOverview(pid));
+  }
   // the QA report as data: the dashboard's report page reads the same model as the PDF and Excel
   if (head === 'qa-report') {
     if (!reportsFor(pid).hasExecutions()) return reply(res, 200, null);
