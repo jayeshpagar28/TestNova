@@ -122,8 +122,11 @@ export function Sidebar({
 }) {
   // Pages that do not exist yet only move the highlight; the route decides everything else.
   const [picked, setPicked] = useState<NavId | null>(null);
-  const active: NavId | string =
-    route.page === 'module' ? route.id
+  // Menu items and modules are highlighted separately: a module may be called "dashboard" or
+  // "settings" too, and must not light up the menu item of the same name.
+  const activeModule = route.page === 'module' ? route.id : null;
+  const active: NavId | null =
+    route.page === 'module' ? null
       : route.page === 'regression' ? 'regression'
         : route.page === 'setup' ? 'setup'
           : route.page === 'pipeline' ? 'pipeline'
@@ -202,13 +205,13 @@ export function Sidebar({
                         <li key={m.id} className="relative">
                           <span className="absolute left-0 top-1/2 h-px w-4 bg-white/10" aria-hidden />
                           <button
-                            aria-current={active === m.id ? 'page' : undefined}
+                            aria-current={activeModule === m.id ? 'page' : undefined}
                             onClick={() => {
                               goModule(m.id);
                               onNavigate?.();
                             }}
                             className={`ml-6 flex w-[calc(100%-1.5rem)] items-center gap-2 rounded-lg px-2 py-[7px] text-left text-[12px] uppercase tracking-[0.06em] transition-colors ${
-                              active === m.id ? 'bg-white/[0.06] text-ink' : 'text-ink-3 hover:text-ink-2'
+                              activeModule === m.id ? 'bg-white/[0.06] text-ink' : 'text-ink-3 hover:text-ink-2'
                             }`}
                           >
                             <ModuleIcon name={m.icon} size={13} className="shrink-0 opacity-70" />
