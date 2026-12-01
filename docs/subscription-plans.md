@@ -41,7 +41,7 @@ None. No migration and no Supabase schema change. The two new fields, `plan` and
 ## Frontend changes
 
 - Project Setup: plan choice and an Evidence card. Default shows that screen recording is part of Pro.
-- The main dashboard looks the same for both plans.
+- The main dashboard looks the same for both plans, except that Default has no Regression Flow card and no "Run Regression" button.
 - Default only: a module page with totals, test cases and defects with screenshots.
 - Both plans have the same "Download Report" menu on a module page:
 
@@ -62,6 +62,24 @@ None. No migration and no Supabase schema change. The two new fields, `plan` and
 - Default: stage 4 does not pass while a failed case or provisional bug has no screenshot.
 - Screen recording is Pro only. With it on, videos of failed tests are kept. A single test run is recorded even if it passes.
 - Videos belong to their execution and appear as "video" links in the test's details.
+
+## Regression Testing and Execution History (Pro only)
+
+Execution History did nothing before because it was never built: the menu item had no page behind it. Regressions were already saved, one file each in the project's `data/regressions/`, so the page reads those. There is no second history store and no database change.
+
+- Only full regressions are listed. Module runs, single test runs and AI Pipeline runs are not.
+- Newest first. Selecting one shows its figures, modules, per-module reports (PDF, Excel, detailed), defects and a link to its test results.
+- Status: **Completed** (all passed), **Failed** (all modules ran, with failures), **In Progress**, **Partially Completed** (stopped, interrupted, or a module could not run).
+- "Skipped" includes blocked tests. Defects are those linked to the failures as the defect records stand now.
+- A new regression never overwrites an earlier record.
+- `GET /api/history` is new.
+- Default: the menu items, "Run Regression" button, "Start regression" card and Regression Flow card are hidden. `#/regression` and `#/history` redirect to the dashboard.
+- Default: the server refuses (403) to start a regression or module run, and to read regressions or history.
+- A project cannot be changed to Default while an execution is running. Its earlier records are kept and reappear on Pro.
+
+Additional files: `components/history/HistoryPage.tsx` (new), `App.tsx`, `Sidebar.tsx`, `Topbar.tsx`, `SetupPage.tsx`, `data/api.ts`, `lib/router.ts`, and `server/index.mjs`, `runner.mjs`, `store.mjs`.
+
+Tested on throwaway projects with a local test app: real regressions that failed, completed, were stopped and were started from the button; earlier records and reports staying available; Default access refused; plan and project switching.
 
 ## Files changed
 
@@ -115,6 +133,6 @@ The three Pro defects without a screenshot:
 - The recording setting does not affect test runs that agents start directly.
 - With one retry, a failed test has a video per attempt, and accessibility tests can add a very short second one.
 - Excel "All Test Cases" shows blocked Default cases as "Skipped".
-- The sidebar "Start regression" card does nothing on Default.
+- Default's dashboard keeps "Execution Trend" and "Latest Run Summary", which show its human-like testing results.
 - Heading and ARIA problems are not visible in a screenshot.
-- Not checked: PDF page breaks, light theme, a regression run, and the Supabase mirror.
+- Not checked: PDF page breaks, light theme, a regression on a real application, and the Supabase mirror.

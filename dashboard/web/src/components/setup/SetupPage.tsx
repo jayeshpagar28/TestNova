@@ -8,7 +8,7 @@ import { Card, CardTitle } from '../Card';
 import { ThemeToggle } from '../ThemeToggle';
 import { EASE_OUT } from '../../theme';
 import { goDashboard, goPipeline, goSetup } from '../../lib/router';
-import { selectProject } from '../../data/projects';
+import { projectsChanged, selectProject } from '../../data/projects';
 import { ProjectList } from './ProjectList';
 import { ApiError, BROWSERS, PLANS, fmtSize, pipelineApi, planLabel, setupApi, typesLabel, useProject, type Browser, type Plan, type Project, type Source, type TestingType, type TestingTypeKey } from '../../data/setup';
 
@@ -220,6 +220,7 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
       setProject(saved);
       setRoles(saved.roles.map((r) => ({ name: r.name, username: '', password: '', saved: r.credentials })));
       setSavedAt(Date.now());
+      projectsChanged(); // the plan decides which pages and controls this project has
       setUrlCheck({ state: 'ok', text: 'Reachable (checked on save)' });
     } catch (e) {
       setError((e as Error).message);

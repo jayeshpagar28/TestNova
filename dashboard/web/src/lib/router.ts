@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 /**
- * Hash routes: `#/`, `#/setup` (`#/setup/new`: a new project), `#/pipeline`, `#/modules/<id>` and `#/regression[/<id>]`. A hash survives the single-file
+ * Hash routes: `#/`, `#/setup` (`#/setup/new`: a new project), `#/pipeline`, `#/modules/<id>`, `#/regression[/<id>]` and `#/history[/<id>]`. A hash survives the single-file
  * share build, which is opened from disk with no server to answer a real path.
  */
 export type Route =
@@ -10,6 +10,7 @@ export type Route =
   | { page: 'pipeline' }
   | { page: 'module'; id: string }
   | { page: 'regression'; id: string | null }
+  | { page: 'history'; id: string | null }
   | { page: 'report'; tab: ReportTab; params: URLSearchParams };
 
 /** The QA report: `#/report`, `#/report/defects?module=<id>&status=open`, `#/report/failed?module=<id>`, … */
@@ -29,6 +30,8 @@ function parse(): Route {
   if (id) return { page: 'module', id };
   const regression = location.hash.match(/^#\/regression(?:\/(RG-[\w-]+))?/);
   if (regression) return { page: 'regression', id: regression[1] ?? null };
+  const history = location.hash.match(/^#\/history(?:\/(RG-[\w-]+))?/);
+  if (history) return { page: 'history', id: history[1] ?? null };
   return { page: 'dashboard' };
 }
 
@@ -51,6 +54,11 @@ export const goModule = (id: string) => {
 /** No id: the regression running now, else the newest. */
 export const goRegression = (id?: string) => {
   location.hash = id ? `#/regression/${id}` : '#/regression';
+};
+
+/** Execution History (Pro). No id: the newest regression is selected. */
+export const goHistory = (id?: string) => {
+  location.hash = id ? `#/history/${id}` : '#/history';
 };
 
 /** The QA report, optionally on a tab with filters: goReport('defects', { module: 'circulars', status: 'open' }). */

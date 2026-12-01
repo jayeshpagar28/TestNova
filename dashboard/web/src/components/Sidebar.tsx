@@ -7,7 +7,7 @@ import { EASE_OUT } from '../theme';
 import { ModuleIcon } from './ModuleIcon';
 import { ProjectSwitcher } from './ProjectSwitcher';
 import type { ProjectSummary } from '../data/projects';
-import { goDashboard, goModule, goPipeline, goRegression, goReport, goSetup, type Route } from '../lib/router';
+import { goDashboard, goHistory, goModule, goPipeline, goRegression, goReport, goSetup, type Route } from '../lib/router';
 
 export function Logo({ compact = false }: { compact?: boolean }) {
   // One id per logo: the desktop rail is display:none on a phone, and a gradient referenced from
@@ -104,10 +104,13 @@ export function Sidebar({
   pipelineStatus = null,
   projects = null,
   canControlProjects = false,
+  automation = true,
 }: {
   /** every project, for the switcher; null while loading */
   projects?: ProjectSummary[] | null;
   canControlProjects?: boolean;
+  /** false (Default plan): no regression and no execution history */
+  automation?: boolean;
   /** null: no project yet, so no pipeline */
   pipelineStatus?: PipelineStatus | null;
   modules: Pick<ModuleSummary, 'id' | 'name' | 'icon'>[];
@@ -128,16 +131,18 @@ export function Sidebar({
   const active: NavId | null =
     route.page === 'module' ? null
       : route.page === 'regression' ? 'regression'
+        : route.page === 'history' ? 'history'
         : route.page === 'setup' ? 'setup'
           : route.page === 'pipeline' ? 'pipeline'
             : route.page === 'report' ? (route.tab === 'defects' ? 'defects' : 'reports')
-              : (picked && !['regression', 'setup', 'pipeline', 'defects', 'reports'].includes(picked) ? picked : 'dashboard');
+              : (picked && !['regression', 'history', 'setup', 'pipeline', 'defects', 'reports'].includes(picked) ? picked : 'dashboard');
   const pick = (id: NavId) => {
     setPicked(id);
     if (id === 'dashboard') goDashboard();
     if (id === 'setup') goSetup();
     if (id === 'pipeline') goPipeline();
     if (id === 'regression') goRegression();
+    if (id === 'history') goHistory();
     if (id === 'defects') goReport('defects');
     if (id === 'reports') goReport();
     onNavigate?.();
@@ -177,7 +182,7 @@ export function Sidebar({
         <ProjectSwitcher projects={projects} canControl={canControlProjects} collapsed={collapsed} onExpand={onToggle} onNavigate={onNavigate} />
 
         <nav className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto no-scrollbar">
-          {PRIMARY.map((item) =>
+          {PRIMARY.filter((item) => automation || (item.id !== 'regression' && item.id !== 'history')).map((item) =>
             item.id === 'modules' ? (
               <div key={item.id}>
                 <NavItem
@@ -253,7 +258,7 @@ export function Sidebar({
         </nav>
       </div>
 
-      {!collapsed && (
+      {!collapsed && automation && (
         <motion.div
           initial={{ opacity: 0, y: 24, filter: 'blur(10px)' }}
           animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}

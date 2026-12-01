@@ -117,6 +117,47 @@ function summary(run, defects = defectBook()) {
   return { ...rest, counts: counts(run), defects: defectIdsOf(run, defects) };
 }
 
+// ── execution history: one entry per full regression, and nothing else ──────
+/**
+ * Every regression, newest first, with its figures taken from the executions it made. A module run
+ * on its own, by hand or by the pipeline, belongs to no regression and is not listed.
+ */
+function regressionHistory(active) {
+  const defects = defectBook();
+  const known = new Map(defects.all().map((d) => [d.id, d]));
+  const cat = catalogue();
+  const entry = (rg) => {
+    const modules = rg.modules.map((slot) => {
+      const run = slot.runId ? (active?.id === slot.runId ? active : getRun(slot.runId)) : null;
+      // a module never reached has no execution: its tests, as planned when the regression started
+      const planned = slot.total ?? cat.modules.find((m) => m.id === slot.moduleId)?.tests.length ?? 0;
+      const c = run ? counts(run) : { total: planned, passed: 0, failed: 0, skipped: 0, blocked: 0, notrun: planned, pending: 0, running: 0 };
+      return {
+        moduleId: slot.moduleId, name: slot.name, status: slot.status, error: slot.error ?? null,
+        runId: run?.id ?? null, durationMs: run?.durationMs ?? null,
+        counts: { total: c.total, passed: c.passed, failed: c.failed, skipped: c.skipped + c.blocked, notRun: c.notrun + c.pending + c.running },
+        defects: run ? defectIdsOf(run, defects) : [],
+      };
+    });
+    const totals = { total: 0, passed: 0, failed: 0, skipped: 0, notRun: 0 };
+    for (const m of modules) for (const k of Object.keys(totals)) totals[k] += m.counts[k];
+    const cutShort = rg.status === 'stopped' || rg.status === 'error' || modules.some((m) => ['notrun', 'error', 'stopped'].includes(m.status));
+    const executed = totals.passed + totals.failed + totals.skipped;
+    return {
+      id: rg.id,
+      projectName: rg.projectName ?? projectConfig(pid)?.name ?? pid,
+      status: rg.status === 'running' ? 'in-progress' : cutShort ? (executed ? 'partial' : 'failed') : rg.status === 'passed' ? 'completed' : 'failed',
+      startedAt: rg.startedAt, endedAt: rg.endedAt ?? null, durationMs: (rg.endedAt ?? Date.now()) - rg.startedAt,
+      note: rg.note ?? null, build: rg.build?.version ?? null, device: rg.device ?? null,
+      totals, modules,
+      defects: [...new Set(modules.flatMap((m) => m.defects))]
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+        .map((id) => ({ id, title: known.get(id)?.title ?? '', status: known.get(id)?.status ?? null })),
+    };
+  };
+  return allRegressions().map(entry).sort((a, b) => b.startedAt - a.startedAt || b.id.localeCompare(a.id));
+}
+
 // ── defects ─────────────────────────────────────────────────────────────────
 function readOverlay() {
   const o = existsSync(OVERLAY) ? JSON.parse(readFileSync(OVERLAY, 'utf8')) : {};
@@ -556,6 +597,6 @@ function regressionView(id, active) {
 
 return {
   pid, RUNS,
-  catalogue, findModule, appBuild, runDir, saveRun, getRun, allRuns, saveRegression, getRegression, allRegressions, defectIdsOf, summary, refreshDefects, defectBook, createDefect, linkDefect, setDefectStatus, setDefectFields, moduleView, dashboardView, regressionView,
+  catalogue, findModule, appBuild, runDir, saveRun, getRun, allRuns, saveRegression, getRegression, allRegressions, regressionHistory, defectIdsOf, summary, refreshDefects, defectBook, createDefect, linkDefect, setDefectStatus, setDefectFields, moduleView, dashboardView, regressionView,
 };
 }

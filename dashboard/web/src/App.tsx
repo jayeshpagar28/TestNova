@@ -15,6 +15,7 @@ import { Intro } from './components/Intro';
 import { ModulePage } from './components/module/ModulePage';
 import { RegressionDialog } from './components/RegressionDialog';
 import { RegressionPage } from './components/regression/RegressionPage';
+import { HistoryPage } from './components/history/HistoryPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { goPipeline, goRegression, goSetup, useRoute } from './lib/router';
 import { SetupPage } from './components/setup/SetupPage';
@@ -42,6 +43,12 @@ export default function App() {
   const project = projects?.find((p) => p.id === currentProjectId()) ?? null;
   // a Default plan project has its own module page, and no automation to run
   const isDefault = project?.plan === 'default';
+  // regression testing and execution history are Pro only; unknown until the project list is in
+  const automation = !isDefault && (projects !== null || Boolean(data?.sample));
+  const proOnlyPage = route.page === 'regression' || route.page === 'history';
+  useEffect(() => {
+    if (isDefault && proOnlyPage) location.replace('#/');
+  }, [isDefault, proOnlyPage]);
   const { pipeline } = usePipeline();
   // The first screen after the intro is Setup whenever no project is configured.
   const [hasProject, setHasProject] = useState<boolean | null>(null);
@@ -88,7 +95,7 @@ export default function App() {
       <div className="min-h-screen bg-page">
         {/* desktop rail */}
         <div className="fixed inset-y-4 left-4 z-30 hidden lg:block">
-          <Sidebar modules={modules} collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} onRunRegression={onRegression} regressionRunning={Boolean(regression)} route={route} pipelineStatus={pipelineStatus} projects={projects} canControlProjects={canControlProjects} />
+          <Sidebar modules={modules} collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} onRunRegression={onRegression} regressionRunning={Boolean(regression)} route={route} pipelineStatus={pipelineStatus} projects={projects} canControlProjects={canControlProjects} automation={automation} />
         </div>
 
         {/* mobile drawer */}
@@ -109,7 +116,7 @@ export default function App() {
                 exit={{ x: -300 }}
                 transition={{ type: 'spring', stiffness: 320, damping: 34 }}
               >
-                <Sidebar modules={modules} collapsed={false} onToggle={() => setDrawer(false)} onRunRegression={onRegression} regressionRunning={Boolean(regression)} route={route} pipelineStatus={pipelineStatus} projects={projects} canControlProjects={canControlProjects} onNavigate={() => setDrawer(false)} />
+                <Sidebar modules={modules} collapsed={false} onToggle={() => setDrawer(false)} onRunRegression={onRegression} regressionRunning={Boolean(regression)} route={route} pipelineStatus={pipelineStatus} projects={projects} canControlProjects={canControlProjects} automation={automation} onNavigate={() => setDrawer(false)} />
               </motion.div>
             </>
           )}
@@ -119,7 +126,7 @@ export default function App() {
           className={`px-4 pb-10 pt-6 transition-[padding] duration-500 sm:px-6 ${collapsed ? 'lg:pl-[124px]' : 'lg:pl-[304px]'}`}
         >
           <div className="mx-auto flex max-w-[1600px] flex-col gap-5">
-            <ErrorBoundary resetKey={route.page === 'module' || route.page === 'regression' ? `${route.page}:${route.id}` : route.page}>
+            <ErrorBoundary resetKey={route.page === 'module' || route.page === 'regression' || route.page === 'history' ? `${route.page}:${route.id}` : route.page}>
             {route.page === 'setup' ? (
               <SetupPage key={route.fresh ? 'new' : 'edit'} fresh={route.fresh} onMenu={() => setDrawer(true)} />
             ) : route.page === 'pipeline' ? (
@@ -130,6 +137,10 @@ export default function App() {
               <DefaultModulePage key={route.id} id={route.id} onMenu={() => setDrawer(true)} />
             ) : route.page === 'module' ? (
               <ModulePage key={route.id} id={route.id} onMenu={() => setDrawer(true)} />
+            ) : proOnlyPage && !automation ? (
+              <p className="py-20 text-center text-[13px] text-ink-3">Loading…</p>
+            ) : route.page === 'history' ? (
+              <HistoryPage id={route.id} onMenu={() => setDrawer(true)} />
             ) : route.page === 'regression' ? (
               <RegressionPage
                 key={route.id ?? 'latest'}
@@ -152,6 +163,7 @@ export default function App() {
                   running={Boolean(regression)}
                   blocked={regressionBlocked}
                   onRun={onRegression}
+                  automation={automation}
                   onMenu={() => setDrawer(true)}
                 />
 
@@ -193,10 +205,12 @@ export default function App() {
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 2xl:grid-cols-12">
-                  <div id="regression-flow" className="2xl:col-span-7">
-                    <RegressionFlow modules={data.modules} build={data.build} total={isDefault ? data.modules.reduce((n, m) => n + m.total, 0) : total} runningIndex={runningIndex} outcomes={regression?.modules.map((m) => m.status)} delay={1.05} />
-                  </div>
-                  <div className="2xl:col-span-5">
+                  {automation && (
+                    <div id="regression-flow" className="2xl:col-span-7">
+                      <RegressionFlow modules={data.modules} build={data.build} total={total} runningIndex={runningIndex} outcomes={regression?.modules.map((m) => m.status)} delay={1.05} />
+                    </div>
+                  )}
+                  <div className={automation ? '2xl:col-span-5' : '2xl:col-span-12'}>
                     <RunSummary run={data.run} sample={data.sample} delay={1.15} empty={isDefault ? 'No test case has a result yet. Results appear once the AI Pipeline reaches Human-Like Testing Heuristics.' : undefined} />
                   </div>
                 </div>
@@ -210,7 +224,7 @@ export default function App() {
       </div>
       )}
       <AnimatePresence>
-        {dialog && data && (
+        {dialog && data && automation && (
           <RegressionDialog
             mode={dialog}
             regression={regression}

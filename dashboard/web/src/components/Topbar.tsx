@@ -12,6 +12,7 @@ export function Topbar({
   lastRun,
   sample,
   running,
+  automation = true,
   blocked,
   onRun,
   onMenu,
@@ -23,6 +24,8 @@ export function Topbar({
   lastRun: Date | null;
   sample: boolean;
   running: boolean;
+  /** false (Default plan): there is no regression to run, so no button */
+  automation?: boolean;
   /** why Run Regression cannot be used here, if it cannot */
   blocked: string | null;
   onRun: () => void;
@@ -55,19 +58,21 @@ export function Topbar({
               Ctrl <span className="text-ink-3">+</span> K
             </kbd>
           </label>
-          <motion.button
-            whileHover={blocked ? undefined : { scale: 1.03 }}
-            whileTap={blocked ? undefined : { scale: 0.97 }}
-            onClick={onRun}
-            disabled={Boolean(blocked)}
-            title={blocked ?? undefined}
-            className={`flex h-10 items-center gap-2 rounded-full px-5 text-[13px] font-medium shadow-[0_0_24px_rgb(255_255_255/0.15)] disabled:cursor-not-allowed disabled:opacity-40 ${
-              running ? 'border border-line-2 bg-white/[0.06] text-ink' : 'bg-white text-[#111]'
-            }`}
-          >
-            {running ? <Square size={12} fill="currentColor" /> : <Play size={13} fill="currentColor" />}
-            {running ? 'Stop regression' : 'Run Regression'}
-          </motion.button>
+          {automation && (
+            <motion.button
+              whileHover={blocked ? undefined : { scale: 1.03 }}
+              whileTap={blocked ? undefined : { scale: 0.97 }}
+              onClick={onRun}
+              disabled={Boolean(blocked)}
+              title={blocked ?? undefined}
+              className={`flex h-10 items-center gap-2 rounded-full px-5 text-[13px] font-medium shadow-[0_0_24px_rgb(255_255_255/0.15)] disabled:cursor-not-allowed disabled:opacity-40 ${
+                running ? 'border border-line-2 bg-white/[0.06] text-ink' : 'bg-white text-[#111]'
+              }`}
+            >
+              {running ? <Square size={12} fill="currentColor" /> : <Play size={13} fill="currentColor" />}
+              {running ? 'Stop regression' : 'Run Regression'}
+            </motion.button>
+          )}
         </div>
       </motion.div>
 

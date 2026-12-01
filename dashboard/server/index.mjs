@@ -214,6 +214,9 @@ async function mutate(req, res, [head, id, sub], url) {
     if (body.id && body.plan !== undefined && pipelineBusy(body.id) && body.plan !== projectView(body.id)?.plan) {
       return reply(res, 409, { error: 'The AI Pipeline is running for this project. Stop it, or wait for it to finish, before changing the plan.' });
     }
+    if (body.id && body.plan === 'default' && (activeRun(body.id) || activeRegression(body.id))) {
+      return reply(res, 409, { error: 'An execution is running for this project. Stop it, or wait for it to finish, before changing the plan to Default.' });
+    }
     const saved = await saveProject(body);
     broadcast({ type: 'projects' });
     return reply(res, 200, saved);
@@ -413,6 +416,14 @@ async function route(req, res, url) {
     return run ? reply(res, 200, run) : reply(res, 404, { error: 'Unknown execution' });
   }
   if (head === 'runs') return reply(res, 200, store.allRuns().map((r) => store.summary(r)));
+  // regressions and their history are Pro only; a Default project's earlier records are kept, unshown
+  if ((head === 'regressions' || head === 'history') && projectView(need(pid))?.plan === 'default') {
+    return reply(res, 403, { error: 'Regression Testing and Execution History belong to the Pro plan.' });
+  }
+  if (head === 'history' && !id) {
+    await store.refreshDefects();
+    return reply(res, 200, store.regressionHistory(activeRun(pid)));
+  }
   if (head === 'regressions' && id) {
     await store.refreshDefects();
     // "latest": the one running now, else the newest

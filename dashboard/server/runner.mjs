@@ -61,6 +61,11 @@ const stamp = (d) => d.toISOString().slice(0, 19).replace(/[-:]/g, '').replace('
 const stripTags = (title) => title.replace(/\s*@[\w-]+(?:\s+[A-Z]+(?:-[A-Z]+)*-\d+)?/g, '').replace(/\s+/g, ' ').trim();
 const failure = (message, status) => Object.assign(new Error(message), { status });
 
+/** The Default plan generates no test scripts, so nothing of it can be executed. */
+const needsAutomation = (pid) => {
+  if (projectConfig(pid)?.plan === 'default') throw failure('Running test scripts and regressions belongs to the Pro plan.', 403);
+};
+
 /** --grep is a regular expression: escape the title so it selects exactly one test. */
 const titlePattern = (title) => title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -515,6 +520,7 @@ export default {
 }
 
 export function startRun(pid, moduleId, testKey, regressionId = null, { rerun = null } = {}) {
+  needsAutomation(pid);
   const store = storeFor(pid);
   const busy = current.get(pid);
   if (busy) throw failure(`${busy.run.moduleName} is already running. TestNova runs one execution at a time per project.`, 409);
@@ -618,6 +624,7 @@ export function startRun(pid, moduleId, testKey, regressionId = null, { rerun = 
  * the regression; an unreachable application does, since nothing after it could run either.
  */
 export async function startRegression(pid) {
+  needsAutomation(pid);
   const store = storeFor(pid);
   const busy = () => current.has(pid) || regressions.has(pid);
   if (busy()) throw failure('An execution is already running for this project. TestNova runs one execution at a time per project.', 409);
@@ -625,9 +632,13 @@ export async function startRegression(pid) {
   if (!device.online) throw failure(device.detail || 'The application is not reachable, so a regression cannot start.', 409);
   if (busy()) throw failure('An execution is already running for this project. TestNova runs one execution at a time per project.', 409);
   const now = new Date();
+  // never the id of an earlier record: its file would be overwritten
+  let id = `RG-${stamp(now)}`;
+  for (let n = 2; store.getRegression(id); n += 1) id = `RG-${stamp(now)}-${n}`;
   const regression = {
-    id: `RG-${stamp(now)}`,
+    id,
     projectId: pid,
+    projectName: projectConfig(pid)?.name ?? pid,
     status: 'running',
     startedAt: now.getTime(),
     endedAt: null,
@@ -638,7 +649,7 @@ export async function startRegression(pid) {
     note: null,
     modules: [...store.catalogue().modules]
       .sort((a, b) => a.order - b.order)
-      .map((m) => ({ moduleId: m.id, name: m.name, runId: null, status: 'pending' })),
+      .map((m) => ({ moduleId: m.id, name: m.name, total: m.tests.length, runId: null, status: 'pending' })),
   };
   regressions.set(pid, regression);
   nextModule(pid);

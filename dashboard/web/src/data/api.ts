@@ -174,6 +174,25 @@ export interface Regression {
   modules: { moduleId: string; name: string; runId: string | null; status: RunStatus | 'pending' | 'notrun'; error?: string }[];
 }
 
+export type HistoryStatus = 'completed' | 'failed' | 'in-progress' | 'partial';
+interface HistoryCounts { total: number; passed: number; failed: number; skipped: number; notRun: number }
+
+/** One regression in Execution History. */
+export interface HistoryEntry {
+  id: string;
+  projectName: string;
+  status: HistoryStatus;
+  startedAt: number;
+  endedAt: number | null;
+  durationMs: number;
+  note: string | null;
+  build: string | null;
+  device: string | null;
+  totals: HistoryCounts;
+  modules: { moduleId: string; name: string; status: Regression['modules'][number]['status']; error: string | null; runId: string | null; durationMs: number | null; counts: HistoryCounts; defects: string[] }[];
+  defects: { id: string; title: string; status: string | null }[];
+}
+
 /** One test on the regression page. */
 export interface RegressionTest {
   key: string;
@@ -237,6 +256,7 @@ export const api = {
   stop: (id: string) => post(`runs/${id}/stop`, {}),
   startRegression: () => post<Regression>('regressions', {}),
   regressions: () => call<Regression[]>('regressions'),
+  history: () => call<HistoryEntry[]>('history'),
   /** `latest`: the regression running now, else the newest one */
   regression: (id: string) => call<RegressionView | null>(`regressions/${id}`),
   stopRegression: (id: string) => post(`regressions/${id}/stop`, {}),
