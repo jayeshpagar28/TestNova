@@ -16,7 +16,7 @@ import { workspaceDir } from './workspace.mjs';
 import { hasManualResults } from './manual.mjs';
 import { addDefectSheet, addTestCaseSheet, defectRow, defectTableHtml, testCaseRow, testCaseTableHtml } from './formats.mjs';
 import { buildQaReport, moduleDefects } from './qa-report.mjs';
-import { registerExcel, reportExcel, reportPdf } from './qa-render.mjs';
+import { registerExcel, registerPdf, reportExcel, reportPdf } from './qa-render.mjs';
 
 const require = createRequire(import.meta.url);
 const ExcelJS = require('exceljs');
@@ -362,19 +362,38 @@ async function defectSheet() {
 const qaPdf = async (runId) => reportPdf(await buildQaReport(pid, { runId }));
 const qaExcel = async (runId) => reportExcel(await buildQaReport(pid, { runId }));
 
+const refuse = (status, message) => Object.assign(new Error(message), { status });
+const moduleIn = (report, moduleId) => {
+  const module = report.modules.find((m) => m.id === moduleId);
+  if (!module) throw refuse(404, 'Unknown module');
+  return module;
+};
+
+/** One module's defects, as Excel or PDF (both plans). */
+async function moduleDefectReport(moduleId, format) {
+  const report = await buildQaReport(pid);
+  const { name } = moduleIn(report, moduleId);
+  if (!moduleDefects(report, moduleId).length) throw refuse(409, `No defect is recorded for ${name}.`);
+  return { name, buffer: await (format === 'pdf' ? registerPdf : registerExcel)(report, { moduleId }) };
+}
+
+/** One module's test report. Default only: a Pro module's reports belong to its executions. */
+async function moduleTestReport(moduleId, format) {
+  if (projectConfig(pid)?.plan !== 'default') throw refuse(404, 'Module test reports belong to the Default plan.');
+  const report = await buildQaReport(pid, { moduleId });
+  const module = moduleIn(report, moduleId);
+  if (!(module.passed + module.failed + module.skipped)) throw refuse(409, `No test case of ${module.name} has a result yet.`);
+  return { name: module.name, buffer: await (format === 'xlsx' ? reportExcel : reportPdf)(report) };
+}
+
 return {
   runPdf: (run, detailed) => (detailed ? runPdf(run, true) : qaPdf(run.id)),
   runExcel: (run) => qaExcel(run.id),
   consolidatedPdf: () => qaPdf(null),
   consolidatedExcel: () => qaExcel(null),
   defectSheet: async () => registerExcel(await buildQaReport(pid)),
-  moduleDefectSheet: async (moduleId) => {
-    const report = await buildQaReport(pid);
-    const module = report.modules.find((m) => m.id === moduleId);
-    if (!module) throw Object.assign(new Error('Unknown module'), { status: 404 });
-    if (!moduleDefects(report, moduleId).length) throw Object.assign(new Error(`No defect is recorded for ${module.name}.`), { status: 409 });
-    return { name: module.name, buffer: await registerExcel(report, { moduleId }) };
-  },
+  moduleDefectReport,
+  moduleTestReport,
   hasExecutions,
   // the previous layouts, kept for anyone who scripted against them
   legacy: { runExcel, consolidatedPdf, consolidatedExcel, defectSheet },

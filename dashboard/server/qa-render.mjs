@@ -118,6 +118,35 @@ const figRefs = (evidence) => {
   return n.length ? `Figure${n.length === 1 ? '' : 's'} ${n.join(', ')}` : NO_EVIDENCE;
 };
 
+// ── the parts both PDFs print ────────────────────────────────────────────────
+/** One defect with every field of the register. */
+const defectBlock = (d) => `
+    <div class="block tall">
+      <div class="block-head"><b>${esc(d.id)} · ${esc(d.title)}</b>${badge(d.status)}</div>
+      ${kv([
+        ['Defect ID', `${esc(d.id)}${d.aliases.length ? ` <span class="muted">(earlier id ${esc(d.aliases.join(', '))})</span>` : ''}`], ['Date reported', esc(d.dateReported)], ['Store', esc(d.store)], ['Instance', esc(d.instance)], ['Module', esc(d.module)], ['Title', esc(d.title)],
+        ['Description', txt(d.description)], ['Test data', txt(d.testData)], ['Steps to reproduce', txt(d.steps)], ['Expected result', txt(d.expected)], ['Actual result', txt(d.actual)],
+        ['Status', badge(d.status)], ['Screenshot / STR', `${figRefs(d.evidence)}${d.evidence.some((e) => e.kind === 'video') ? ` · ${d.evidence.filter((e) => e.kind === 'video').length} screen recording(s)` : ''}`],
+        ['Priority', classText(d.priority)], ['Severity', classText(d.severity)], ['Type', esc(d.type)], ['Developer assigned', esc(d.developer)], ['Resolved date', esc(d.resolvedDate)],
+        ['Developer comment', txt(d.devComment)], ['QA comment', txt(d.qaComment)], ['Changes applied', txt(d.changes)],
+        ['Test cases', esc(d.tests.join(', ') || '—')],
+        ...(d.history.length ? [['Status history', d.history.map((h) => `${esc(dmy(h.at))}: ${h.to ? `${esc(h.from ?? '—')} → ${esc(h.to)}` : `updated ${esc(h.fields?.join(', '))}`} (${esc(h.by)})`).join('<br>')]] : []),
+        ...(d.flags.length ? [['Needs attention', d.flags.map(esc).join('<br>')]] : []),
+      ])}
+    </div>`;
+
+/** Prints each figure once; a later mention refers back to it. */
+function figurePrinter(r) {
+  const shown = new Set();
+  return (f) => {
+    const img = r.figures.find((x) => x.n === f.figure);
+    if (!img || shown.has(img.n)) return f.figure ? `<p class="small muted">See Figure ${f.figure}.</p>` : '';
+    shown.add(img.n);
+    const data = readFileSync(img.path).toString('base64');
+    return `<figure><img data-figure="${img.n}" alt="${esc(img.caption)}" src="data:${img.contentType ?? 'image/png'};base64,${data}"><figcaption><b>Figure ${img.n}.</b> ${esc(img.caption)}</figcaption></figure>`;
+  };
+}
+
 // ── the HTML ─────────────────────────────────────────────────────────────────
 export function reportHtml(r) {
   const t = r.totals;
@@ -128,7 +157,7 @@ export function reportHtml(r) {
   const cover = `
   <p class="brand">TESTNOVA · QA TEST REPORT</p>
   <h1>${esc(r.meta.project.name)}</h1>
-  <p class="muted">${esc(r.meta.scope === 'execution' ? `Execution report for ${r.modules[0]?.name ?? ''}` : 'Consolidated QA report across all modules')} · Generated ${esc(when(r.meta.generatedAt))}</p>
+  <p class="muted">${esc(r.meta.scope === 'execution' ? `Execution report for ${r.modules[0]?.name ?? ''}` : r.meta.scope === 'module' ? `Test report for the ${r.modules[0]?.name ?? ''} module` : 'Consolidated QA report across all modules')} · Generated ${esc(when(r.meta.generatedAt))}</p>
   ${kv([
     ['Report ID', esc(r.meta.reportId)], ['Project / application', esc(r.meta.project.name)], ['Application URL', esc(r.meta.project.url)], ['Testing environment', esc(r.meta.project.environment)],
     ['Application version / build', esc(r.meta.build)], ['Browser and version', browsers], ['Device', esc(r.meta.device)],
@@ -216,26 +245,13 @@ export function reportHtml(r) {
   // section 4: the register
   const s4 = `
   <section class="section"><h2>4. Consolidated Defect Register</h2>
-  <p>Every unique defect recorded for ${esc(r.meta.project.name)}, whatever its status. ${r.register.length} defect${r.register.length === 1 ? '' : 's'}; ${r.totals.openDefects} open.</p>
+  <p>Every unique defect recorded for ${esc(r.meta.scope === 'module' ? `the ${r.modules[0]?.name ?? ''} module` : r.meta.project.name)}, whatever its status. ${r.register.length} defect${r.register.length === 1 ? '' : 's'}; ${r.totals.openDefects} open.</p>
   ${table(['Defect ID', 'Module', 'Title', 'Status', 'Priority', 'Severity', 'Type', 'Failing test cases'], r.register.map((d) => [
     `<b class="nw">${esc(d.id)}</b>${d.aliases.length ? `<br><span class="muted small nw">also ${d.aliases.map(esc).join('<br>')}</span>` : ''}`, esc(d.module), esc(d.title), badge(d.status), badge(d.priority.value), badge(d.severity.value), esc(d.type),
     d.failingTests.length ? `<span class="small">${d.failingTests.map((x) => `<span class="nw">${esc(x)}</span>`).join('<br>')}</span>` : '—',
   ]), { widths: [13, 12, 23, 8, 8, 9, 12, 15] })}
   <p class="muted small">Priority and severity use the standard scales (Appendix C). Values the automated defect analysis proposed are marked as such until QA confirms them.</p>
-  ${r.register.map((d) => `
-    <div class="block tall">
-      <div class="block-head"><b>${esc(d.id)} · ${esc(d.title)}</b>${badge(d.status)}</div>
-      ${kv([
-        ['Defect ID', `${esc(d.id)}${d.aliases.length ? ` <span class="muted">(earlier id ${esc(d.aliases.join(', '))})</span>` : ''}`], ['Date reported', esc(d.dateReported)], ['Store', esc(d.store)], ['Instance', esc(d.instance)], ['Module', esc(d.module)], ['Title', esc(d.title)],
-        ['Description', txt(d.description)], ['Test data', txt(d.testData)], ['Steps to reproduce', txt(d.steps)], ['Expected result', txt(d.expected)], ['Actual result', txt(d.actual)],
-        ['Status', badge(d.status)], ['Screenshot / STR', `${figRefs(d.evidence)}${d.evidence.some((e) => e.kind === 'video') ? ` · ${d.evidence.filter((e) => e.kind === 'video').length} screen recording(s)` : ''}`],
-        ['Priority', classText(d.priority)], ['Severity', classText(d.severity)], ['Type', esc(d.type)], ['Developer assigned', esc(d.developer)], ['Resolved date', esc(d.resolvedDate)],
-        ['Developer comment', txt(d.devComment)], ['QA comment', txt(d.qaComment)], ['Changes applied', txt(d.changes)],
-        ['Test cases', esc(d.tests.join(', ') || '—')],
-        ...(d.history.length ? [['Status history', d.history.map((h) => `${esc(dmy(h.at))}: ${h.to ? `${esc(h.from ?? '—')} → ${esc(h.to)}` : `updated ${esc(h.fields?.join(', '))}`} (${esc(h.by)})`).join('<br>')]] : []),
-        ...(d.flags.length ? [['Needs attention', d.flags.map(esc).join('<br>')]] : []),
-      ])}
-    </div>`).join('')}
+  ${r.register.map(defectBlock).join('')}
   </section>`;
 
   // section 5: failed tests
@@ -259,14 +275,7 @@ export function reportHtml(r) {
   </section>`;
 
   // section 6: evidence, grouped by defect
-  const shown = new Set();
-  const figureHtml = (f) => {
-    const img = r.figures.find((x) => x.n === f.figure);
-    if (!img || shown.has(img.n)) return f.figure ? `<p class="small muted">See Figure ${f.figure}.</p>` : '';
-    shown.add(img.n);
-    const data = readFileSync(img.path).toString('base64');
-    return `<figure><img data-figure="${img.n}" alt="${esc(img.caption)}" src="data:${img.contentType ?? 'image/png'};base64,${data}"><figcaption><b>Figure ${img.n}.</b> ${esc(img.caption)}</figcaption></figure>`;
-  };
+  const figureHtml = figurePrinter(r);
   const others = (list) => {
     const items = list.filter((e) => e.kind !== 'image' || !e.figure);
     if (!items.length) return '';
@@ -338,11 +347,34 @@ export function reportHtml(r) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(r.meta.project.name)} QA Test Report</title><style>${CSS}</style></head><body>${cover}${s1}${s2}${s3}${s4}${s5}${s6}${s7}${appA}${appB}${appC}</body></html>`;
 }
 
-export async function reportPdf(r) {
+export const reportPdf = (r) => printPdf(r, reportHtml(r), 'TestNova QA Test Report');
+
+/** One module's defects on their own, each followed by its screenshots. */
+export function registerPdf(r, { moduleId }) {
+  const module = r.modules.find((m) => m.id === moduleId);
+  const register = moduleDefects(r, moduleId);
+  const open = register.filter((d) => d.open).length;
+  const figureHtml = figurePrinter(r);
+  const shots = (d) => d.evidence.filter((e) => e.kind === 'image' && e.figure).map(figureHtml).join('') || '<p class="muted small">No screenshot is recorded for this defect.</p>';
+  const body = `
+  <p class="brand">TESTNOVA · DEFECT REPORT</p>
+  <h1>${esc(module.name)}</h1>
+  <p class="muted">${esc(r.meta.project.name)} · Generated ${esc(when(r.meta.generatedAt))}</p>
+  ${kv([['Application URL', esc(r.meta.project.url)], ['Testing environment', esc(r.meta.project.environment)], ['Module', esc(module.name)], ['Defects', `${register.length} (${open} open)`]])}
+  <h2>Summary</h2>
+  ${table(['Defect ID', 'Title', 'Status', 'Priority', 'Severity'], register.map((d) => [`<b class="nw">${esc(d.id)}</b>`, esc(d.title), badge(d.status), badge(d.priority.value), badge(d.severity.value)]), { widths: [14, 50, 12, 12, 12] })}
+  <section class="section"><h2>Defects and screenshots</h2>
+  ${register.map((d) => `${defectBlock(d)}${shots(d)}`).join('')}
+  </section>`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(module.name)} Defect Report</title><style>${CSS}</style></head><body>${body}</body></html>`;
+  return printPdf(r, html, 'TestNova Defect Report');
+}
+
+async function printPdf(r, html, heading) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   try {
     const page = await browser.newPage();
-    await page.setContent(reportHtml(r), { waitUntil: 'load', timeout: 120_000 });
+    await page.setContent(html, { waitUntil: 'load', timeout: 120_000 });
     // screenshots go into the PDF as high-quality JPEG: the same pixels, a fraction of the size
     await page.evaluate(async () => {
       for (const img of document.querySelectorAll('img[data-figure]')) {
@@ -358,7 +390,7 @@ export async function reportPdf(r) {
     return await page.pdf({
       format: 'A4', printBackground: true, preferCSSPageSize: true,
       displayHeaderFooter: true,
-      headerTemplate: head(`TestNova QA Test Report · ${esc(r.meta.project.name)}`, `Report date ${esc(dmy(r.meta.generatedAt))}`),
+      headerTemplate: head(`${heading} · ${esc(r.meta.project.name)}`, `Report date ${esc(dmy(r.meta.generatedAt))}`),
       footerTemplate: head(esc(r.meta.reportId), 'Page <span class="pageNumber"></span> of <span class="totalPages"></span>'),
     });
   } finally {

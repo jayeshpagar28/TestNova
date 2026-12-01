@@ -390,7 +390,9 @@ function moduleView(id, active) {
   const linked = new Map();
   for (const t of tests) if (t.defect) linked.set(t.defect.id, t.defect);
   const { tests: _all, ...info } = module;
-  return { module: { ...info, total: tests.length }, tests, runs: runs.map((r) => summary(r, defects)), defects: [...linked.values()], active: active?.moduleId === id ? active : null };
+  // the module's defect report also holds defects no test result links to
+  const hasDefectReport = linked.size > 0 || defects.all().some((d) => d.module === id || d.module === info.name);
+  return { module: { ...info, total: tests.length }, tests, runs: runs.map((r) => summary(r, defects)), defects: [...linked.values()], hasDefectReport, active: active?.moduleId === id ? active : null };
 }
 
 // ── the main dashboard ──────────────────────────────────────────────────────

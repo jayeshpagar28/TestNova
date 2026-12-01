@@ -129,7 +129,7 @@ function attemptOf(file) {
  * Build the report. `runId` limits it to one execution (its module only); otherwise each module's
  * latest finished execution is used, preferring whole-module executions.
  */
-export async function buildQaReport(pid, { runId = null, now = Date.now() } = {}) {
+export async function buildQaReport(pid, { runId = null, moduleId = null, now = Date.now() } = {}) {
   const store = storeFor(pid);
   await store.refreshDefects();
   const book = store.defectBook();
@@ -156,10 +156,12 @@ export async function buildQaReport(pid, { runId = null, now = Date.now() } = {}
     if (!finished(run)) throw Object.assign(new Error('This execution has not finished.'), { status: 409 });
     selected = new Map([[run.moduleId, run]]);
   } else {
-    selected = new Map(cat.modules.map((m) => [m.id, done.find((r) => r.moduleId === m.id && r.scope === 'module') ?? done.find((r) => r.moduleId === m.id) ?? null]));
+    // `moduleId`: the report of one module alone, from its latest results
+    const wanted = moduleId ? cat.modules.filter((m) => m.id === moduleId) : cat.modules;
+    selected = new Map(wanted.map((m) => [m.id, done.find((r) => r.moduleId === m.id && r.scope === 'module') ?? done.find((r) => r.moduleId === m.id) ?? null]));
   }
   const runs = [...selected.values()].filter(Boolean);
-  const modulesInScope = runId ? cat.modules.filter((m) => selected.has(m.id)) : cat.modules;
+  const modulesInScope = runId || moduleId ? cat.modules.filter((m) => selected.has(m.id)) : cat.modules;
 
   // ── evidence helpers ─────────────────────────────────────────────────────
   const evidenceFile = (run, e) => (run.manual ? e.path : join(store.runDir(run.id), 'evidence', e.file));
@@ -351,7 +353,8 @@ export async function buildQaReport(pid, { runId = null, now = Date.now() } = {}
   const failingBy = new Map(); // defect id -> failed test ids in this report
   for (const f of failures) for (const id of f.defectIds) failingBy.set(id, [...(failingBy.get(id) ?? []), f.id]);
   const scopeModules = new Set(modulesInScope.map((m) => m.id));
-  const all = book.all().filter((d) => !runId || scopeModules.has(moduleIdOf(d.module)) || failingBy.has(d.id));
+  const ownTests = new Set(moduleId ? testCases.map((t) => t.id) : []);
+  const all = book.all().filter((d) => (!runId && !moduleId) || scopeModules.has(moduleIdOf(d.module)) || failingBy.has(d.id) || (d.tests ?? []).some((t) => ownTests.has(t)));
   const register = all.map((d) => {
     const priority = classify(d.priority, PRIORITY_MAP, d.classifiedBy);
     const severity = classify(d.severity, SEVERITY_MAP, d.classifiedBy);
@@ -549,7 +552,7 @@ export async function buildQaReport(pid, { runId = null, now = Date.now() } = {}
     // only on a Default report, so a Pro report's data is exactly as before
     ...(manual ? { manual: true } : {}),
     reportId: `TNR-${pid.toUpperCase()}-${stamp.getFullYear()}${two(stamp.getMonth() + 1)}${two(stamp.getDate())}-${two(stamp.getHours())}${two(stamp.getMinutes())}${two(stamp.getSeconds())}`,
-    scope: runId ? 'execution' : 'consolidated',
+    scope: runId ? 'execution' : moduleId ? 'module' : 'consolidated',
     project: { id: pid, name: project.name, url: project.url ?? NOT_PROVIDED, environment: project.environment ?? NOT_PROVIDED },
     build: NOT_PROVIDED,
     browsers: [...browsers].map(([name, version]) => ({ name: browserName(name), version: version ?? null, versionNote: version ? null : shipped[name] ? `Not recorded by the execution; this TestNova installation runs ${browserName(name)} ${shipped[name]}` : 'Not recorded' })),

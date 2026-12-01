@@ -152,6 +152,8 @@ export interface ModuleView {
   tests: ModuleTest[];
   runs: RunSummary[];
   defects: Defect[];
+  /** the module has at least one recorded defect to report */
+  hasDefectReport?: boolean;
   active: Run | null;
 }
 
@@ -246,6 +248,8 @@ export const api = {
 
 export const evidenceUrl = (runId: string, file: string) => withProject(`/api/evidence/${runId}/${encodeURIComponent(file)}`);
 export const reportUrl = (runId: string, format: 'pdf' | 'xlsx' | 'detailed') => withProject(`/api/reports/${runId}?format=${format}`);
+/** One module alone: its defects (both plans) or its test report (Default). */
+export const moduleReportUrl = (moduleId: string, kind: 'defects' | 'module', format: 'pdf' | 'xlsx') => withProject(`/api/reports/${kind}?module=${encodeURIComponent(moduleId)}&format=${format}`);
 
 /**
  * Opened through a shared tunnel link? Then the page must not hold event-stream connections open:

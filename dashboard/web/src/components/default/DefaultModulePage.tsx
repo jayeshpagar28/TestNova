@@ -4,14 +4,16 @@
  */
 import { Fragment, useState } from 'react';
 import { motion } from 'motion/react';
-import { ArrowLeft, Camera, ChevronDown, Download, Menu } from 'lucide-react';
+import { ArrowLeft, Camera, ChevronDown, FileSpreadsheet, FileText, Menu } from 'lucide-react';
 import { Card, CardTitle, Chips } from '../Card';
 import { ProjectName } from '../ProjectName';
 import { ThemeToggle } from '../ThemeToggle';
 import { TEST_STATUS } from '../module/StatusBadge';
 import { EASE_OUT } from '../../theme';
 import { goDashboard } from '../../lib/router';
-import { moduleDefectReportUrl, useModuleReports, type CaseStatus, type ModuleCase, type ModuleDefect, type ModuleReport } from '../../data/module-reports';
+import { useModuleReports, type CaseStatus, type ModuleCase, type ModuleDefect, type ModuleReport } from '../../data/module-reports';
+import { moduleReportUrl } from '../../data/api';
+import { DownloadMenu } from '../DownloadMenu';
 import type { Tone } from '../../data/report';
 import { ScreenshotViewer, Thumbnails, type Shots } from './ScreenshotViewer';
 
@@ -151,7 +153,6 @@ export function DefaultModulePage({ id, onMenu }: { id: string; onMenu: () => vo
   const { modules, error } = useModuleReports();
   const [shots, setShots] = useState<Shots | null>(null);
   const module = modules?.find((m) => m.id === id) ?? null;
-  const download = 'flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px]';
 
   return (
     <div className="flex flex-col gap-5">
@@ -170,15 +171,26 @@ export function DefaultModulePage({ id, onMenu }: { id: string; onMenu: () => vo
                 Results of the human-like testing, with the defects recorded for this module
               </p>
             </div>
-            {module.defects.length ? (
-              <a href={moduleDefectReportUrl(module.id)} download className={`${download} text-ink-2 hover:text-ink`}>
-                <Download size={13} aria-hidden /> Download Defect Report
-              </a>
-            ) : (
-              <button disabled title="No defect is recorded for this module" className={`${download} cursor-not-allowed text-ink-3 opacity-50`}>
-                <Download size={13} aria-hidden /> Download Defect Report
-              </button>
-            )}
+            <DownloadMenu
+              sections={[
+                {
+                  heading: 'Human-like testing results',
+                  empty: 'No test case of this module has a result yet.',
+                  items: module.passed + module.failed + module.blocked ? [
+                    { href: moduleReportUrl(module.id, 'module', 'pdf'), label: 'Download Test Report (PDF)', icon: FileText },
+                    { href: moduleReportUrl(module.id, 'module', 'xlsx'), label: 'Download Test Report (Excel)', icon: FileSpreadsheet },
+                  ] : [],
+                },
+                {
+                  heading: 'All defects of this module',
+                  empty: 'No defect is recorded for this module.',
+                  items: module.defects.length ? [
+                    { href: moduleReportUrl(module.id, 'defects', 'pdf'), label: 'Download Defect Report (PDF)', icon: FileText },
+                    { href: moduleReportUrl(module.id, 'defects', 'xlsx'), label: 'Download Defect Report (Excel)', icon: FileSpreadsheet },
+                  ] : [],
+                },
+              ]}
+            />
           </div>
         )}
       </motion.header>

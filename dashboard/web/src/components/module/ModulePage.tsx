@@ -155,7 +155,7 @@ export function ModulePage({ id, onMenu }: { id: string; onMenu: () => void }) {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <ReportMenu run={selected} />
+            <ReportMenu run={selected} moduleId={module.id} hasDefects={view.hasDefectReport ?? view.defects.length > 0} />
             <RunButton running={Boolean(live)} disabled={!canControl || running} title={runTitle} onClick={() => requestRun()} />
           </div>
         </div>

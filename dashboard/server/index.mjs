@@ -289,13 +289,15 @@ async function mutate(req, res, [head, id, sub], url) {
 
 async function report(res, pid, id, format, moduleId = null) {
   const store = storeFor(need(pid));
-  const { consolidatedExcel, consolidatedPdf, defectSheet, moduleDefectSheet, hasExecutions, runExcel, runPdf } = reportsFor(pid);
+  const { consolidatedExcel, consolidatedPdf, defectSheet, moduleDefectReport, moduleTestReport, hasExecutions, runExcel, runPdf } = reportsFor(pid);
   const project = safeName(projectView(pid)?.name ?? pid);
   await store.refreshDefects();
   // the defect sheet needs no execution: it is every defect the project has recorded
-  if (id === 'defects' && moduleId) {
-    const { name, buffer } = await moduleDefectSheet(moduleId);
-    return download(res, buffer, XLSX, `TestNova_${project}_${safeName(name)}_Defect_Report.xlsx`);
+  // one module's reports: /api/reports/defects?module=<id> and, on Default, /api/reports/module?module=<id>
+  if ((id === 'defects' || id === 'module') && moduleId) {
+    const ext = format === 'pdf' ? 'pdf' : 'xlsx';
+    const { name, buffer } = await (id === 'defects' ? moduleDefectReport : moduleTestReport)(moduleId, ext);
+    return download(res, buffer, ext === 'pdf' ? PDF : XLSX, `TestNova_${project}_${safeName(name)}_${id === 'defects' ? 'Defect' : 'Test'}_Report.${ext}`);
   }
   if (id === 'defects') return download(res, await defectSheet(), XLSX, `TestNova_${project}_Defect_Sheet.xlsx`);
   if (id === 'consolidated') {

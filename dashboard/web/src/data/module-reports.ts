@@ -46,8 +46,6 @@ export interface ModuleReport {
   defects: ModuleDefect[];
 }
 
-/** One module's defect report (the Defect Sheet export, limited to that module). */
-export const moduleDefectReportUrl = (moduleId: string) => withProject(`/api/reports/defects?module=${encodeURIComponent(moduleId)}`);
 
 /** A workspace-relative screenshot path as a URL: manual and run evidence, or any other stage output. */
 export const screenshotUrl = (path: string) => evidenceSrc(path) ?? withProject(`/api/pipeline/file?path=${encodeURIComponent(path)}`);

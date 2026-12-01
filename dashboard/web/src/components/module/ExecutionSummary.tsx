@@ -1,7 +1,7 @@
-import { AlertTriangle, Download, FileSpreadsheet, FileText, ScrollText } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, FileSpreadsheet, FileText, ScrollText } from 'lucide-react';
 import type { Run, RunSummary, RunTest } from '../../data/api';
-import { reportUrl } from '../../data/api';
+import { moduleReportUrl, reportUrl } from '../../data/api';
+import { DownloadMenu } from '../DownloadMenu';
 import { clock, dateTimeMs } from '../../lib/format';
 import { Card, CardTitle } from '../Card';
 import { RunBadge, StatusBadge } from './StatusBadge';
@@ -16,44 +16,31 @@ const METRICS: { key: keyof RunSummary['counts'] | 'defects' | 'duration'; label
   { key: 'duration', label: 'Execution duration' },
 ];
 
-export function ReportMenu({ run, label = 'Download Report' }: { run: RunSummary | null; label?: string }) {
-  const [open, setOpen] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const close = (e: MouseEvent) => {
-      if (!box.current?.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener('mousedown', close);
-    return () => document.removeEventListener('mousedown', close);
-  }, []);
-  const ready = run && run.status !== 'running';
-  const items = [
-    { format: 'pdf' as const, label: 'Download Test Report (PDF)', icon: FileText },
-    { format: 'xlsx' as const, label: 'Download Test Report (Excel)', icon: FileSpreadsheet },
-    { format: 'detailed' as const, label: 'Download Detailed Execution Report', icon: ScrollText },
-  ];
+/** A Pro module's reports: those of the chosen execution, then the module's defects. */
+export function ReportMenu({ run, moduleId, hasDefects }: { run: RunSummary | null; moduleId: string; hasDefects: boolean }) {
+  const done = run && run.status !== 'running' ? run : null;
   return (
-    <div ref={box} className="relative">
-      <button
-        disabled={!ready}
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        title={ready ? `Report for ${run.id}` : 'Reports come from finished executions; this module has none yet.'}
-        className="flex h-10 items-center gap-2 rounded-full border border-line-2 px-4 text-[13px] text-ink transition hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-40"
-      >
-        <Download size={14} /> {label}
-      </button>
-      {open && ready && (
-        <div className="absolute right-0 z-30 mt-2 w-[290px] rounded-2xl border border-line-2 bg-raised p-1.5 shadow-2xl">
-          <p className="px-3 py-1.5 text-[11px] text-ink-3">Execution {run.id}</p>
-          {items.map(({ format, label: text, icon: Icon }) => (
-            <a key={format} href={reportUrl(run.id, format)} onClick={() => setOpen(false)} className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-[12.5px] text-ink hover:bg-white/[0.07]">
-              <Icon size={14} className="text-ink-2" aria-hidden /> {text}
-            </a>
-          ))}
-        </div>
-      )}
-    </div>
+    <DownloadMenu
+      sections={[
+        {
+          heading: done ? `Execution ${done.id}` : 'Test report',
+          empty: 'Test reports come from finished executions.',
+          items: done ? [
+            { href: reportUrl(done.id, 'pdf'), label: 'Download Test Report (PDF)', icon: FileText },
+            { href: reportUrl(done.id, 'xlsx'), label: 'Download Test Report (Excel)', icon: FileSpreadsheet },
+            { href: reportUrl(done.id, 'detailed'), label: 'Download Detailed Execution Report', icon: ScrollText },
+          ] : [],
+        },
+        {
+          heading: 'All defects of this module',
+          empty: 'No defect is recorded for this module.',
+          items: hasDefects ? [
+            { href: moduleReportUrl(moduleId, 'defects', 'pdf'), label: 'Download Defect Report (PDF)', icon: FileText },
+            { href: moduleReportUrl(moduleId, 'defects', 'xlsx'), label: 'Download Defect Report (Excel)', icon: FileSpreadsheet },
+          ] : [],
+        },
+      ]}
+    />
   );
 }
 
