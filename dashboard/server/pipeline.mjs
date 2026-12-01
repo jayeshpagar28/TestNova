@@ -570,7 +570,9 @@ function agentDefinition(name) {
   // An agent allowed a shell gets both; otherwise "don't ask" mode refuses the call and the stage
   // stalls (stage 6 did exactly this when it tried to call the runner API).
   if (process.platform === 'win32' && tools.includes('Bash') && !tools.includes('PowerShell')) tools.push('PowerShell');
-  return { tools, model: field('model') || undefined, body };
+  // Optional reasoning effort (low | medium | high | xhigh | max); anything else is ignored.
+  const effort = /^(low|medium|high|xhigh|max)$/.test(field('effort')) ? field('effort') : undefined;
+  return { tools, model: field('model') || undefined, effort, body };
 }
 
 /** The authorization record a Security run's every stage works under (pipeline rules §1). */
@@ -641,6 +643,7 @@ async function runSdkStage(state, stageDef, project, apiBase, abort, { prompt, r
       cwd: W,
       abortController: abort,
       model: def.model,
+      ...(def.effort ? { effort: def.effort } : {}),
       ...(resumeSession ? { resume: resumeSession } : {}),
       systemPrompt: { type: 'preset', preset: 'claude_code', append: def.body },
       allowedTools: def.tools,
@@ -712,7 +715,7 @@ function runWithCli(state, stageDef, project, apiBase, abort, { prompt, resumeSe
   // a file rather than inline JSON: quotes do not survive the Windows shell
   const settingsFile = join(workspaceDir(state.projectId), 'logs', 'agent-settings.json');
   mkdirSync(join(workspaceDir(state.projectId), 'logs'), { recursive: true });
-  writeFileSync(settingsFile, JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: `"${process.execPath}" "${guard}"` }] }] } }, null, 1));
+  writeFileSync(settingsFile, JSON.stringify({ ...(def.effort ? { effortLevel: def.effort } : {}), hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: `"${process.execPath}" "${guard}"` }] }] } }, null, 1));
   return new Promise((resolve, reject) => {
     const args = ['-p', prompt ?? stagePrompt(stageDef, project, apiBase, state.testingTypes, state.authorization, state.plan), '--output-format', 'stream-json', '--verbose', '--append-system-prompt', def.body, '--allowedTools', def.tools.join(','), '--disallowedTools', DISALLOWED_TOOLS.join(','), '--permission-mode', 'dontAsk', '--settings', settingsFile];
     if (resumeSession) args.push('--resume', resumeSession);
