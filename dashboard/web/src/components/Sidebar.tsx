@@ -7,7 +7,7 @@ import { EASE_OUT } from '../theme';
 import { ModuleIcon } from './ModuleIcon';
 import { ProjectSwitcher } from './ProjectSwitcher';
 import type { ProjectSummary } from '../data/projects';
-import { goDashboard, goHistory, goModule, goPipeline, goRegression, goReport, goSetup, type Route } from '../lib/router';
+import { goDashboard, goHistory, goModule, goPipeline, goRegression, goReport, goSettings, goSetup, type Route } from '../lib/router';
 
 export function Logo({ compact = false }: { compact?: boolean }) {
   // One id per logo: the desktop rail is display:none on a phone, and a gradient referenced from
@@ -132,10 +132,11 @@ export function Sidebar({
     route.page === 'module' ? null
       : route.page === 'regression' ? 'regression'
         : route.page === 'history' ? 'history'
+        : route.page === 'settings' ? 'settings'
         : route.page === 'setup' ? 'setup'
           : route.page === 'pipeline' ? 'pipeline'
             : route.page === 'report' ? (route.tab === 'defects' ? 'defects' : 'reports')
-              : (picked && !['regression', 'history', 'setup', 'pipeline', 'defects', 'reports'].includes(picked) ? picked : 'dashboard');
+              : (picked && !['regression', 'history', 'setup', 'pipeline', 'defects', 'reports', 'settings'].includes(picked) ? picked : 'dashboard');
   const pick = (id: NavId) => {
     setPicked(id);
     if (id === 'dashboard') goDashboard();
@@ -143,6 +144,7 @@ export function Sidebar({
     if (id === 'pipeline') goPipeline();
     if (id === 'regression') goRegression();
     if (id === 'history') goHistory();
+    if (id === 'settings') goSettings();
     if (id === 'defects') goReport('defects');
     if (id === 'reports') goReport();
     onNavigate?.();

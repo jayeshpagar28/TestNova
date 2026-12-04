@@ -27,6 +27,7 @@ import { CHECKPOINT_RULES, assessCheckpoint, clearCheckpoint, lastStepsFrom, rea
 import { TESTING_TYPES, guardOf, isCombined, labelOf, needsAuthorization, planDir, resolveStage, resultsDir, sameTypes, stageParts, typeKeys, typeOf, typePrompt, unavailable } from './testing-types.mjs';
 import { inPlan, planName, planOf, planPrompt, planStages } from './plan.mjs';
 import { bugsWithoutScreenshot, failedWithoutScreenshot } from './manual.mjs';
+import { agentEnv, aiLabel, createExecution, currentChoice, listExecutions, recordStage, sameChoice, withAi } from './ai-config.mjs';
 
 const LOG_KEEP = 500;
 /** Wall-clock limit per stage attempt; a stage that hits it is resumable, like an interrupted one. */
@@ -467,9 +468,22 @@ export function view(state) {
     pendingTestingType: ran && !sameTypes(wanted, testingTypes) ? { keys: wanted, label: labelOf(wanted) } : null,
     plan,
     pendingPlan: ran && project && project.plan !== plan ? project.plan : null,
+    execution: state.execution ?? null,
+    pendingAi: pendingAi(state),
+    executions: listExecutions(state.projectId).map(({ id, label, plan: p, startedAt }) => ({ id, label, plan: p, startedAt })),
     claude: claudeConnection(),
     stages: state.stages.filter((s) => inPlan(plan, s.n)).map((s) => ({ ...s, ...pick(stageOf(typed, s.n)) })),
   };
+}
+/** What the next retry or continue would run on, when the saved setting differs from this one. */
+function pendingAi(state) {
+  if (!state.execution) return null;
+  try {
+    const next = currentChoice();
+    return sameChoice(state.execution, next) ? null : aiLabel(next);
+  } catch {
+    return null;
+  }
 }
 const pick = (d) => ({ name: d.name, title: d.title, agent: d.agent, reviewable: Boolean(d.reviewable), outputs: d.outputs });
 
@@ -575,6 +589,29 @@ function agentDefinition(name) {
   return { tools, model: field('model') || undefined, effort, body };
 }
 
+/** What the stage's agent was asked to run on, kept with the stage and the execution record. */
+function noteAi(state, n, def) {
+  state.stages[n - 1].ai = { executionId: state.execution?.id ?? null, model: def.model ?? null, effort: def.effort ?? null, reportedModel: null };
+}
+/** The model the session says it started with. */
+function noteReportedModel(state, n, model) {
+  const ai = state.stages[n - 1].ai;
+  if (ai && model) ai.reportedModel = model;
+}
+
+/** The execution's model and effort, taken once and kept until a new execution begins. */
+function ensureExecution(state, choice = currentChoice()) {
+  state.execution ??= createExecution(state.projectId, { plan: state.plan, testingTypes: state.testingTypes, choice });
+}
+/**
+ * Before a stage runs: when the run was resumed after the setting changed, the rest of it is a new
+ * execution on the new setting. Passed stages are kept, and stay recorded against what ran them.
+ */
+function followSetting(state, choice) {
+  if (sameChoice(state.execution, choice)) return;
+  state.execution = createExecution(state.projectId, { plan: state.plan, testingTypes: state.testingTypes, choice, continuedFrom: state.execution.id });
+}
+
 /** The authorization record a Security run's every stage works under (pipeline rules §1). */
 function authorizationLine(testingTypes, authorization) {
   if (!needsAuthorization(testingTypes)) return '';
@@ -633,7 +670,8 @@ async function runWithSdk(state, stageDef, project, apiBase, abort, opts = {}) {
 async function runSdkStage(state, stageDef, project, apiBase, abort, { prompt, resumeSession, liveConfig, holder } = {}) {
   const { query } = await import('@anthropic-ai/claude-agent-sdk');
   const W = workspaceDir(state.projectId);
-  const def = agentDefinition(stageDef.agent);
+  const def = withAi(agentDefinition(stageDef.agent), state.execution);
+  noteAi(state, stageDef.n, def);
   // where the session id is kept: the stage, or the part of a combined stage being run
   const stage = holder ?? state.stages[stageDef.n - 1];
   const headless = process.env.TESTNOVA_HEADED === '1' ? [] : ['--headless'];
@@ -662,7 +700,7 @@ async function runSdkStage(state, stageDef, project, apiBase, abort, { prompt, r
       settings: { disableClaudeAiConnectors: true },
       // No background tasks: a backgrounded command ends the agent's turn and the stage then idles
       // (stage 5 attempt 2 did, waking itself with ScheduleWakeup).
-      env: { ...process.env, ENABLE_CLAUDEAI_MCP_SERVERS: 'false', CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' },
+      env: agentEnv({ ...process.env, ENABLE_CLAUDEAI_MCP_SERVERS: 'false', CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }, state.execution),
       mcpServers: {
         'playwright-test': {
           type: 'stdio', command: process.execPath,
@@ -676,6 +714,7 @@ async function runSdkStage(state, stageDef, project, apiBase, abort, { prompt, r
   let result = null;
   for await (const msg of q) {
     if (msg.type === 'system' && msg.subtype === 'init') {
+      noteReportedModel(state, stageDef.n, msg.model);
       log(state, stageDef.n, { kind: 'system', text: `Agent ${stageDef.agent} ${resumeSession ? `resumed session ${resumeSession.slice(0, 8)}` : 'started'} (${msg.model}); MCP: ${(msg.mcp_servers ?? []).map((s) => `${s.name} ${s.status}`).join(', ') || 'none'}` });
       if (msg.session_id && stage.sessionId !== msg.session_id) {
         stage.sessionId = msg.session_id;
@@ -709,18 +748,21 @@ async function runSdkStage(state, stageDef, project, apiBase, abort, { prompt, r
 
 /** Fallback: `claude -p … --output-format stream-json`, when the SDK cannot be loaded. */
 function runWithCli(state, stageDef, project, apiBase, abort, { prompt, resumeSession, holder } = {}) {
-  const def = agentDefinition(stageDef.agent);
+  const def = withAi(agentDefinition(stageDef.agent), state.execution);
+  noteAi(state, stageDef.n, def);
   const stage = holder ?? state.stages[stageDef.n - 1];
   const guard = join(ROOT, 'dashboard', 'server', 'guard.mjs');
   // a file rather than inline JSON: quotes do not survive the Windows shell
   const settingsFile = join(workspaceDir(state.projectId), 'logs', 'agent-settings.json');
   mkdirSync(join(workspaceDir(state.projectId), 'logs'), { recursive: true });
-  writeFileSync(settingsFile, JSON.stringify({ ...(def.effort ? { effortLevel: def.effort } : {}), hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: `"${process.execPath}" "${guard}"` }] }] } }, null, 1));
+  writeFileSync(settingsFile, JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: `"${process.execPath}" "${guard}"` }] }] } }, null, 1));
   return new Promise((resolve, reject) => {
     const args = ['-p', prompt ?? stagePrompt(stageDef, project, apiBase, state.testingTypes, state.authorization, state.plan), '--output-format', 'stream-json', '--verbose', '--append-system-prompt', def.body, '--allowedTools', def.tools.join(','), '--disallowedTools', DISALLOWED_TOOLS.join(','), '--permission-mode', 'dontAsk', '--settings', settingsFile];
     if (resumeSession) args.push('--resume', resumeSession);
     if (def.model) args.push('--model', def.model);
-    const env = { ...process.env, TESTNOVA_PROTECT_PIDS: PROTECTED_PIDS().join(','), TESTNOVA_GUARD_MODE: guardOf(state.testingTypes) ?? '', CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' };
+    // on the command line: a settings file ignores "max" and would send the model's default
+    if (def.effort) args.push('--effort', def.effort);
+    const env = agentEnv({ ...process.env, TESTNOVA_PROTECT_PIDS: PROTECTED_PIDS().join(','), TESTNOVA_GUARD_MODE: guardOf(state.testingTypes) ?? '', CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }, state.execution);
     const child = spawn(process.env.TESTNOVA_CLAUDE_CLI ?? 'claude', args, { cwd: workspaceDir(state.projectId), shell: process.platform === 'win32', signal: abort.signal, env });
     let buf = '';
     let result = null;
@@ -731,6 +773,7 @@ function runWithCli(state, stageDef, project, apiBase, abort, { prompt, resumeSe
       for (const line of lines) {
         try {
           const msg = JSON.parse(line);
+          if (msg.type === 'system' && msg.subtype === 'init') noteReportedModel(state, stageDef.n, msg.model);
           if (msg.type === 'system' && msg.subtype === 'init' && msg.session_id && stage.sessionId !== msg.session_id) {
             stage.sessionId = msg.session_id;
             publish(state);
@@ -800,6 +843,7 @@ export const CLAUDE_NOT_CONNECTED = 'Claude is not connected, so the AI Pipeline
 
 /** Refuse to launch an agent when no Claude account is connected (before anything is changed). */
 function requireClaude() {
+  currentChoice(); // throws when the saved AI settings cannot be used
   if (claudeConnection().connected === false) throw Object.assign(failure(CLAUDE_NOT_CONNECTED), { code: 'CLAUDE_NOT_CONNECTED' });
 }
 
@@ -927,6 +971,7 @@ async function runStage(state, n, apiBase) {
   if (!resuming) {
     clearStageCheckpoints(c.W, n); // a fresh run must not pick up an earlier run's progress
     stage.sessionId = null;
+    delete stage.ai;
   }
   // a combined stage's parts: kept on a resume (so done parts are skipped), new otherwise
   const sameParts = Array.isArray(stage.parts) && stage.parts.map((p) => p.key).join() === parts.map((p) => p.key).join();
@@ -948,7 +993,7 @@ async function runStage(state, n, apiBase) {
   try {
     state.engine = await engine();
     const run = state.engine === 'sdk' ? runWithSdk : runWithCli;
-    log(state, n, { kind: 'system', text: `Stage ${n} (${def.name}) attempt ${stage.attempt} via ${state.engine === 'sdk' ? 'Claude Agent SDK' : 'claude CLI'}${resuming ? ` — resuming attempt ${prev.attempt}` : ''} · ${labelOf(state.testingTypes)} · agent ${def.agent}` });
+    log(state, n, { kind: 'system', text: `Stage ${n} (${def.name}) attempt ${stage.attempt} via ${state.engine === 'sdk' ? 'Claude Agent SDK' : 'claude CLI'} · ${state.execution?.label ?? 'Agent defaults'}${resuming ? ` — resuming attempt ${prev.attempt}` : ''} · ${labelOf(state.testingTypes)} · agent ${def.agent}` });
 
     let skipAgent = false;
     let opts = {};
@@ -1012,6 +1057,8 @@ async function runStage(state, n, apiBase) {
     stage.endedAt = Date.now();
     stage.history = [...(stage.history ?? []), { attempt: stage.attempt, status: stage.status, resumed: resuming, startedAt: stage.startedAt, endedAt: stage.endedAt, error: stage.error, cost: stage.result?.cost ?? null, sessionId: stage.sessionId ?? null }].slice(-20);
     running.delete(state.projectId);
+    // a stage passed from its checkpoint without an agent keeps the record of the attempt that did the work
+    if (stage.ai?.executionId) recordStage(state.projectId, stage.ai.executionId, n, { ...stage.ai, status: stage.status, at: stage.endedAt });
   }
   publish(state);
   return stage.status;
@@ -1037,6 +1084,9 @@ async function drive(state, from, apiBase) {
   state.ownerPid = process.pid;
   state.startedAt ??= Date.now();
   state.endedAt = null;
+  // read once, here: a change saved while this is running waits for the next retry or continue
+  const choice = currentChoice();
+  ensureExecution(state, choice);
   publish(state);
   for (let n = from; n <= STAGES.length; n += 1) {
     const s = state.stages[n - 1];
@@ -1056,6 +1106,7 @@ async function drive(state, from, apiBase) {
       }
       publish(state);
     }
+    followSetting(state, choice);
     const outcome = await runStage(state, n, apiBase);
     if (outcome === 'review') {
       Object.assign(state, { status: 'paused', current: n });
@@ -1252,6 +1303,8 @@ export function startPipeline(id, { pauseForReview, switchTestingType: confirmSw
   const plan = planOf(project?.plan);
   const ran = started(state);
   const planChanged = ran && planOf(state.plan) !== plan;
+  // a first start, or a switch of plan or testing types, is a new execution; continuing is not
+  const newExecution = !ran || planChanged || !sameTypes(state.testingTypes, wanted);
   // `switchTestingType` is the user's confirmation of a switch: of the testing types, the plan, or both
   if (ran && !sameTypes(state.testingTypes, wanted)) {
     // The project's testing types were changed after this pipeline ran: the switch re-runs stages
@@ -1268,6 +1321,8 @@ export function startPipeline(id, { pauseForReview, switchTestingType: confirmSw
     // stages 3–8 are all reset by the types switch, so a plan change needs no reset of its own
     if (planChanged) recordPlanSwitch(state, planOf(state.plan), plan);
     state.plan = plan;
+    state.execution = null;
+    ensureExecution(state);
     // With review on, the switched run stops at the knowledge-base review before stage 3, so the
     // modules for the new type can be chosen there (stage 2 already passed and would be skipped).
     const kb = state.stages[1];
@@ -1287,6 +1342,7 @@ export function startPipeline(id, { pauseForReview, switchTestingType: confirmSw
     state.testingTypes = typeForRun(id, state, { securityAuthorization, actor });
     if (planChanged) switchPlan(state, plan);
     state.plan = plan;
+    if (newExecution) state.execution = null;
   }
   // Even when every stage shows "passed", Start re-validates them all: a stage that passed on a
   // weaker check (or whose files were removed since) resumes; if all still hold, the run completes

@@ -16,6 +16,7 @@ import { ModulePage } from './components/module/ModulePage';
 import { RegressionDialog } from './components/RegressionDialog';
 import { RegressionPage } from './components/regression/RegressionPage';
 import { HistoryPage } from './components/history/HistoryPage';
+import { SettingsPage } from './components/settings/SettingsPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { goPipeline, goRegression, goSetup, useRoute } from './lib/router';
 import { SetupPage } from './components/setup/SetupPage';
@@ -131,6 +132,8 @@ export default function App() {
               <SetupPage key={route.fresh ? 'new' : 'edit'} fresh={route.fresh} onMenu={() => setDrawer(true)} />
             ) : route.page === 'pipeline' ? (
               <PipelinePage onMenu={() => setDrawer(true)} />
+            ) : route.page === 'settings' ? (
+              <SettingsPage onMenu={() => setDrawer(true)} />
             ) : route.page === 'report' ? (
               <ReportPage tab={route.tab} params={route.params} onMenu={() => setDrawer(true)} />
             ) : isDefault && route.page === 'module' ? (

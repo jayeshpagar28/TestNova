@@ -25,6 +25,7 @@ import { readManualResults } from './manual.mjs';
 /** Who made a change, for the defect history: the signed-in member, else this PC. */
 const actor = (req) => req.who?.email ?? 'This PC';
 import { startSync, syncNow, syncStatus } from './supabase.mjs';
+import { aiOptions, readAiSettings, saveAiSettings } from './ai-config.mjs';
 import { OPERATOR_ROUTES, authConfig, identify, sessionCookie, startSession } from './auth.mjs';
 import { inPlan, planStages } from './plan.mjs';
 import { MAX_UPLOAD, addFile, addLink, addNote, checkUrl, projectView, removeSource, saveProject } from './knowledge.mjs';
@@ -180,6 +181,12 @@ async function mutate(req, res, [head, id, sub], url) {
   }
   const body = await bodyOf(req);
   const pid = projectOf(url);
+  // ── AI model and effort ── (not an operator route: only the hosting PC saves it)
+  if (head === 'ai-settings' && !id) {
+    const saved = saveAiSettings(body);
+    if (pid) broadcast({ type: 'pipeline', pipeline: pipelineView(loadState(pid)) });
+    return reply(res, 200, { settings: saved });
+  }
   // ── Supabase mirror ──
   if (head === 'supabase' && id === 'sync') return reply(res, 200, await syncNow());
   // ── projects ──
@@ -373,6 +380,7 @@ async function route(req, res, url) {
     return undefined;
   }
   if (head === 'supabase' && !id) return reply(res, 200, syncStatus());
+  if (head === 'ai-settings' && !id) return reply(res, 200, { ...aiOptions(), settings: readAiSettings(), canControl: isLocal(req) });
   if (head === 'projects' && !id) return reply(res, 200, { projects: projectList(), active: activeProjectId(), canControl: isLocal(req) });
   const pid = projectOf(url);
   if (head === 'catalogue') return reply(res, 200, readCatalogue(pid));

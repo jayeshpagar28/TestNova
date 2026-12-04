@@ -210,6 +210,7 @@ function Overview({ r }: { r: QaReport }) {
             ['Application URL', r.meta.project.url], ['Environment', r.meta.project.environment], ['Version / build', r.meta.build],
             ['Browser', r.meta.browsers.map((b) => `${b.name} ${b.version ?? '(version not recorded)'}`).join(', ') || 'Not Provided'],
             ['Executed', `${when(r.meta.executionStart)} – ${when(r.meta.executionEnd)}`], ['Executions', r.meta.suite],
+            ...(r.meta.ai ? [['AI model and effort', r.meta.ai]] : []),
           ].map(([k, v]) => <div key={k} className="flex gap-2"><dt className="shrink-0 text-ink-3">{k}</dt><dd className="min-w-0 truncate text-ink-2" title={v}>{v}</dd></div>)}
         </dl>
       </Card>

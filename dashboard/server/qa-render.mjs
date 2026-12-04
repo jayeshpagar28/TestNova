@@ -161,6 +161,7 @@ export function reportHtml(r) {
   ${kv([
     ['Report ID', esc(r.meta.reportId)], ['Project / application', esc(r.meta.project.name)], ['Application URL', esc(r.meta.project.url)], ['Testing environment', esc(r.meta.project.environment)],
     ['Application version / build', esc(r.meta.build)], ['Browser and version', browsers], ['Device', esc(r.meta.device)],
+    ...(r.meta.ai ? [['AI model and effort', esc(r.meta.ai)]] : []),
     ['Execution start', esc(when(r.meta.executionStart))], ['Execution end', esc(when(r.meta.executionEnd))], ['Report generated', esc(when(r.meta.generatedAt))],
     ['Test suite / execution', `${esc(r.meta.suite)}<br><span class="muted small">${esc(r.meta.executionIds.join(', ') || 'None')}</span>`],
   ])}
@@ -360,7 +361,7 @@ export function registerPdf(r, { moduleId }) {
   <p class="brand">TESTNOVA · DEFECT REPORT</p>
   <h1>${esc(module.name)}</h1>
   <p class="muted">${esc(r.meta.project.name)} · Generated ${esc(when(r.meta.generatedAt))}</p>
-  ${kv([['Application URL', esc(r.meta.project.url)], ['Testing environment', esc(r.meta.project.environment)], ['Module', esc(module.name)], ['Defects', `${register.length} (${open} open)`]])}
+  ${kv([['Application URL', esc(r.meta.project.url)], ['Testing environment', esc(r.meta.project.environment)], ['Module', esc(module.name)], ['Defects', `${register.length} (${open} open)`], ...(r.meta.ai ? [['AI model and effort', esc(r.meta.ai)]] : [])])}
   <h2>Summary</h2>
   ${table(['Defect ID', 'Title', 'Status', 'Priority', 'Severity'], register.map((d) => [`<b class="nw">${esc(d.id)}</b>`, esc(d.title), badge(d.status), badge(d.priority.value), badge(d.severity.value)]), { widths: [14, 50, 12, 12, 12] })}
   <section class="section"><h2>Defects and screenshots</h2>
@@ -459,7 +460,7 @@ export async function reportExcel(r) {
   const exec = keyValueSheet(wb, 'Executive Summary', [
     ['Report ID', r.meta.reportId], ['Project / application', r.meta.project.name], ['Application URL', r.meta.project.url], ['Testing environment', r.meta.project.environment],
     ['Application version / build', r.meta.build], ['Browser and version', r.meta.browsers.map((b) => `${b.name} ${b.version ?? `(version ${b.versionNote})`}`).join(', ') || NOT_PROVIDED],
-    ['Device', r.meta.device], [`Execution start (${zone})`, date(r.meta.executionStart)], [`Execution end (${zone})`, date(r.meta.executionEnd)], [`Report generated (${zone})`, date(r.meta.generatedAt)],
+    ['Device', r.meta.device], ...(r.meta.ai ? [['AI model and effort', r.meta.ai]] : []), [`Execution start (${zone})`, date(r.meta.executionStart)], [`Execution end (${zone})`, date(r.meta.executionEnd)], [`Report generated (${zone})`, date(r.meta.generatedAt)],
     ['Test suite / execution', `${r.meta.suite} (${r.meta.executionIds.join(', ')})`], ['', ''],
     ['Summary', r.summary], ['Overall testing status', r.overall.label], ['QA recommendation', `${r.recommendation.verdict}. ${r.recommendation.text}`],
     ...r.recommendation.reasons.map((x, i) => [i ? '' : 'Reasons', x]), ['', ''],

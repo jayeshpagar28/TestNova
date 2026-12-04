@@ -36,7 +36,7 @@ export interface Failure {
 
 export interface QaReport {
   meta: {
-    manual?: boolean; reportId: string; scope: string; fingerprint: string; generatedAt: number; executionStart: number | null; executionEnd: number | null;
+    manual?: boolean; ai?: string; reportId: string; scope: string; fingerprint: string; generatedAt: number; executionStart: number | null; executionEnd: number | null;
     project: { id: string; name: string; url: string; environment: string }; build: string; device: string; suite: string; executionIds: string[];
     browsers: { name: string; version: string | null; versionNote: string | null }[]; definitions: { passPct: string; defects: string };
   };

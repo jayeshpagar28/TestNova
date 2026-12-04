@@ -15,6 +15,7 @@ test-data/
 # per-project uploads, pipeline state and credentials-adjacent material
 projects/*/
 projects/active.json
+projects/ai-settings.json
 
 # Excel lock files
 ~$*

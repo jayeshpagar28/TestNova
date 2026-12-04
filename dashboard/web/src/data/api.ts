@@ -237,6 +237,15 @@ export interface ServerStatus {
   canControl: boolean;
 }
 
+export interface AiSettings {
+  provider: { id: string; label: string };
+  models: { id: string; label: string; efforts: string[] }[];
+  efforts: { value: string; label: string; description: string }[];
+  /** null: never saved. `problem`: the saved file cannot be used. */
+  settings: { model?: string; effort?: string; savedAt?: number | null; problem?: string } | null;
+  canControl: boolean;
+}
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api/${withProject(path)}`, init);
   const body = await res.json().catch(() => null);
@@ -257,6 +266,8 @@ export const api = {
   startRegression: () => post<Regression>('regressions', {}),
   regressions: () => call<Regression[]>('regressions'),
   history: () => call<HistoryEntry[]>('history'),
+  aiSettings: () => call<AiSettings>('ai-settings'),
+  saveAiSettings: (model: string, effort: string) => post<{ settings: AiSettings['settings'] }>('ai-settings', { provider: 'claude', model, effort }),
   /** `latest`: the regression running now, else the newest one */
   regression: (id: string) => call<RegressionView | null>(`regressions/${id}`),
   stopRegression: (id: string) => post(`regressions/${id}/stop`, {}),

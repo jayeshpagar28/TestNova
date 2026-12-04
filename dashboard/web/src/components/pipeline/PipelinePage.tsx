@@ -706,6 +706,7 @@ export function PipelinePage({ onMenu }: { onMenu: () => void }) {
               <span>{done} of {count} stages passed</span>
               <span>Plan <span className="text-ink">{planLabel(pipeline.plan ?? 'pro')}</span></span>
               <span>Testing type <span className="text-ink">{pipeline.testingTypeLabel ?? 'Full Coverage (Current Behaviour)'}</span></span>
+              <span title={pipeline.execution?.id}>AI <span className="text-ink">{pipeline.execution?.label ?? (pipeline.status === 'idle' && done === 0 ? 'Set when the run starts' : 'Not recorded')}</span></span>
               <span>Elapsed <span className="text-ink">{fmtElapsed(total)}</span></span>
               {pipeline.engine && <span>{pipeline.engine === 'sdk' ? 'Claude Agent SDK' : 'claude CLI'}</span>}
             </p>
@@ -760,6 +761,26 @@ export function PipelinePage({ onMenu }: { onMenu: () => void }) {
               This pipeline ran on the <span className="font-medium">{planLabel(pipeline.plan ?? 'pro')}</span> plan; the project is now <span className="font-medium">{planLabel(pendingPlan)}</span>. Starting switches it. {planChange}
             </span>
           </p>
+        )}
+        {pipeline.pendingAi && (
+          <p role="status" className="text-[12px] text-warn">
+            {running ? `This run stays on ${pipeline.execution?.label} until it stops. ` : ''}The next Retry or Continue uses {pipeline.pendingAi}. Stages already passed are kept.
+          </p>
+        )}
+        {Boolean(pipeline.executions?.length) && (
+          <details className="text-[12px] text-ink-3">
+            <summary className="cursor-pointer">AI used by each run ({pipeline.executions!.length})</summary>
+            <ul className="mt-1.5 max-h-40 overflow-auto">
+              {pipeline.executions!.map((e) => (
+                <li key={e.id} className="flex flex-wrap gap-x-4 py-0.5">
+                  <span className="tabular-nums text-ink-2">{e.id}</span>
+                  <span>{new Date(e.startedAt).toLocaleString()}</span>
+                  <span>{planLabel(e.plan)}</span>
+                  <span className="text-ink-2">{e.label}</span>
+                </li>
+              ))}
+            </ul>
+          </details>
         )}
         {pipeline.authorization && (
           <p className="text-[12px] text-ink-3">

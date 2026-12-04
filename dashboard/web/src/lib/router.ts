@@ -11,6 +11,7 @@ export type Route =
   | { page: 'module'; id: string }
   | { page: 'regression'; id: string | null }
   | { page: 'history'; id: string | null }
+  | { page: 'settings' }
   | { page: 'report'; tab: ReportTab; params: URLSearchParams };
 
 /** The QA report: `#/report`, `#/report/defects?module=<id>&status=open`, `#/report/failed?module=<id>`, … */
@@ -32,6 +33,7 @@ function parse(): Route {
   if (regression) return { page: 'regression', id: regression[1] ?? null };
   const history = location.hash.match(/^#\/history(?:\/(RG-[\w-]+))?/);
   if (history) return { page: 'history', id: history[1] ?? null };
+  if (location.hash === '#/settings') return { page: 'settings' };
   return { page: 'dashboard' };
 }
 
@@ -59,6 +61,10 @@ export const goRegression = (id?: string) => {
 /** Execution History (Pro). No id: the newest regression is selected. */
 export const goHistory = (id?: string) => {
   location.hash = id ? `#/history/${id}` : '#/history';
+};
+
+export const goSettings = () => {
+  location.hash = '#/settings';
 };
 
 /** The QA report, optionally on a tab with filters: goReport('defects', { module: 'circulars', status: 'open' }). */

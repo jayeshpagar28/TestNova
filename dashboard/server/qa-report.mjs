@@ -20,6 +20,7 @@ import { join, relative, sep } from 'node:path';
 import { OPEN_STATUSES, DEFECT_STATUSES, counts as storedCounts, finished, storeFor } from './store.mjs';
 import { projectConfig } from './project.mjs';
 import { workspaceDir } from './workspace.mjs';
+import { testingAi } from './ai-config.mjs';
 import { explainFailure, explainError } from './plain.mjs';
 import { dmy, numbered } from './formats.mjs';
 import { MANUAL_SOURCE, evidencePath, readManualResults } from './manual.mjs';
@@ -549,7 +550,9 @@ export async function buildQaReport(pid, { runId = null, moduleId = null, now = 
   const stamp = new Date(now);
   const two = (n) => String(n).padStart(2, '0');
   const meta = {
-    // only on a Default report, so a Pro report's data is exactly as before
+    // the model and effort behind the AI testing; a single script execution's report has none
+    ...(runId ? {} : { ai: testingAi(pid) }),
+    // only on a Default report
     ...(manual ? { manual: true } : {}),
     reportId: `TNR-${pid.toUpperCase()}-${stamp.getFullYear()}${two(stamp.getMonth() + 1)}${two(stamp.getDate())}-${two(stamp.getHours())}${two(stamp.getMinutes())}${two(stamp.getSeconds())}`,
     scope: runId ? 'execution' : moduleId ? 'module' : 'consolidated',

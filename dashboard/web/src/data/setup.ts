@@ -124,6 +124,12 @@ export interface Pipeline {
   plan?: Plan;
   /** The project's plan was changed after this run started; Start offers the switch. */
   pendingPlan?: Plan | null;
+  /** The model and effort this run took when it started; null for a run from before they were recorded. */
+  execution?: { id: string; label: string; startedAt: number } | null;
+  /** What the next retry or continue would run on, when the saved setting has changed. */
+  pendingAi?: string | null;
+  /** Every recorded run of this project, newest first. */
+  executions?: { id: string; label: string; plan: Plan; startedAt: number }[];
   /** Is a Claude account connected on the server's PC? null: it cannot be told, nothing is blocked. */
   claude?: { connected: boolean | null; via?: string };
   /** Security Testing: who confirmed the authorization, when, and for what. */
