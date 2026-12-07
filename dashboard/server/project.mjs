@@ -7,7 +7,7 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { activeProjectId, isProjectId, workspaceDir } from './workspace.mjs';
+import { activeProjectId, androidOnly, isProjectId, workspaceDir } from './workspace.mjs';
 import { typeKeys } from './testing-types.mjs';
 import { evidenceOf, planOf } from './plan.mjs';
 
@@ -21,16 +21,21 @@ const readJson = (path) => {
   }
 };
 
-/** The project's URL, environment and browsers; null when it does not exist or has no URL. */
+/**
+ * The project's URL, environment and browsers; null when it does not exist or has no URL. An
+ * Enterprise project that tests native Android only has no URL: it runs on a phone (`android`).
+ */
 export function projectConfig(pid) {
   if (!isProjectId(pid)) return null;
   const file = readJson(join(workspaceDir(pid), 'project.json'));
-  if (!file?.url) return null;
+  const android = androidOnly(workspaceDir(pid));
+  if (!file?.url && !android) return null;
   const browsers = (file.browsers ?? []).filter((b) => BROWSERS.includes(b));
   return {
     id: pid,
     name: file.name ?? pid,
-    url: file.url,
+    url: file.url ?? '',
+    android,
     environment: file.environment ?? 'QA',
     browsers: browsers.length ? browsers : ['chromium'],
     testingTypes: typeKeys(file.testingTypes ?? file.testingType),

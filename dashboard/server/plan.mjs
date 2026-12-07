@@ -7,7 +7,7 @@
  *
  * Screenshots of failures are always captured; there is no switch for them.
  */
-export const PLANS = ['default', 'pro'];
+export const PLANS = ['default', 'pro', 'enterprise'];
 
 export const NEW_PROJECT = { plan: 'default', evidence: { screenshots: true, recording: false } };
 
@@ -15,10 +15,14 @@ export const NEW_PROJECT = { plan: 'default', evidence: { screenshots: true, rec
  * The pipeline stages each plan runs, in order. Both plans use the same stages, agents and
  * orchestrator; Default leaves out the test automation (5, Test Generator) and its runs (6, Healer).
  */
-const PLAN_STAGES = { default: [1, 2, 3, 4, 7, 8], pro: [1, 2, 3, 4, 5, 6, 7, 8] };
-export const planStages = (plan) => PLAN_STAGES[plan === 'default' ? 'default' : 'pro'];
+// Enterprise's web testing is Pro's pipeline; its Android stages are added separately.
+const PLAN_STAGES = { default: [1, 2, 3, 4, 7, 8], pro: [1, 2, 3, 4, 5, 6, 7, 8], enterprise: [1, 2, 3, 4, 5, 6, 7, 8] };
+export const planStages = (plan) => PLAN_STAGES[planOf(plan)];
 export const inPlan = (plan, n) => planStages(plan).includes(n);
-export const planName = (plan) => (plan === 'default' ? 'Default' : 'Pro');
+const NAMES = { default: 'Default', pro: 'Pro', enterprise: 'Enterprise' };
+export const planName = (plan) => NAMES[planOf(plan)];
+/** Two plans whose runs go through the same stages: switching between them changes no stage. */
+export const sameStages = (a, b) => planStages(a).join() === planStages(b).join();
 
 /**
  * Lines added to a stage's prompt for its plan. The agent files describe the Pro pipeline, so on
@@ -49,14 +53,16 @@ export function planPrompt(plan, n) {
 const fail = (message) => Object.assign(new Error(message), { status: 400 });
 
 /** The saved plan; a project without one is Pro. */
-export const planOf = (raw) => (raw === 'default' ? 'default' : 'pro');
+export function planOf(raw) {
+  return raw === 'default' || raw === 'enterprise' ? raw : 'pro';
+}
 
 /** The saved evidence settings; a project without them records, as it always has. */
 export const evidenceOf = (raw) => ({ screenshots: true, recording: raw?.recording !== false });
 
 /** A plan sent by the Setup form. */
 export function parsePlan(raw) {
-  if (!PLANS.includes(raw)) throw fail(`Unknown plan: ${String(raw)}. Choose Default or Pro.`);
+  if (!PLANS.includes(raw)) throw fail(`Unknown plan: ${String(raw)}. Choose Default, Pro or Enterprise.`);
   return raw;
 }
 

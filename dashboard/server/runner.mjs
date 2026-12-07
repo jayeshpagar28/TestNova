@@ -11,7 +11,9 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { ROOT, counts, finished, storeFor } from './store.mjs';
 import { projectConfig } from './project.mjs';
-import { projectIds, workspaceDir } from './workspace.mjs';
+import { androidOnly, projectIds, testConfig, workspaceDir } from './workspace.mjs';
+import { listDevices, lockDevice, prepareDevice, unlockDevice } from './android.mjs';
+import { listApks } from './enterprise.mjs';
 
 /** Browser versions of the installed Playwright (playwright-core/browsers.json). */
 const BROWSER_VERSIONS = (() => {
@@ -87,8 +89,11 @@ function sharedCodeAt(ws) {
     }
   };
   walk(join(ws, 'src'));
-  const config = join(ws, 'playwright.config.ts');
-  return existsSync(config) ? Math.max(newest, statSync(config).mtimeMs) : newest;
+  for (const name of ['playwright.config.ts', 'android.config.ts']) {
+    const config = join(ws, name);
+    if (existsSync(config)) newest = Math.max(newest, statSync(config).mtimeMs);
+  }
+  return newest;
 }
 
 /**
@@ -197,6 +202,19 @@ const probes = new Map();
 export async function deviceStatus(pid) {
   const project = projectConfig(pid);
   if (!project) return { online: false, id: null, detail: 'No project configured. Create one on the Setup screen.' };
+  if (androidOnly(workspaceDir(pid))) {
+    // Enterprise, native Android: the phone and the app instead of a browser and a URL
+    const apk = listApks(pid)[0];
+    if (!apk) return { online: false, id: null, detail: 'No Android app uploaded. Upload the APK on the Setup screen.' };
+    try {
+      const phone = (await listDevices()).find((d) => d.usable);
+      return phone
+        ? { online: true, id: `${phone.name} · Android ${phone.androidVersion ?? '?'} · ${apk.packageName} ${apk.versionName ?? apk.versionCode}`, detail: '' }
+        : { online: false, id: null, detail: 'No Android phone is connected. Connect it by USB with USB debugging on, and unlock it.' };
+    } catch (e) {
+      return { online: false, id: null, detail: e.message };
+    }
+  }
   const id = `${project.browsers.join(', ')} · ${project.environment}`;
   const probe = probes.get(pid) ?? { at: 0, value: null };
   if (probe.value && probe.value.id === id && probe.url === project.url && Date.now() - probe.at < 15_000) return probe.value;
@@ -371,6 +389,8 @@ function startLane(state, lane) {
       ...(lane.browser === 'default' ? {} : { TESTNOVA_WORKERS: String(LANE_WORKERS) }),
       // one test run from its row keeps trace and video even when it passes
       ...(run.target ? { TESTNOVA_EVIDENCE_MODE: 'on' } : {}),
+      // Android: the phone and app the run was prepared for
+      ...(state.laneEnv ?? {}),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -452,6 +472,7 @@ function finish(state) {
   }
   run.counts = counts(run); // the file on disk must hold the final counts, not the last mid-run ones
   storeFor(run.projectId).saveRun(run);
+  if (state.phone) unlockDevice(state.phone);
   current.delete(run.projectId);
   publish(state);
   if (run.regressionId && regressions.get(run.projectId)?.id === run.regressionId) moduleFinished(run);
@@ -460,7 +481,33 @@ function finish(state) {
 /** Preflight the browsers, then start the lanes. Runs after startRun has returned the execution. */
 async function launchLanes(state, browsers) {
   const { run } = state;
-  if (browsers[0] !== 'default') {
+  if (state.android) {
+    // the phone instead of browsers: connected, unlocked, the newest APK installed, and held for the run
+    const lane = run.lanes[0];
+    let reason = null;
+    try {
+      const ready = await prepareDevice(run.projectId);
+      // stopped while the phone was being prepared: finish() already ran; do not take the phone
+      if (state.stopped || state.finished) return nextLanes(state);
+      const holder = lockDevice(ready.device.id, run.projectId);
+      if (holder) reason = `${ready.device.name} is busy (a device check, an AI Pipeline stage or another run is using it). Run again when it has finished.`;
+      else {
+        state.phone = ready.device.id;
+        state.laneEnv = { TESTNOVA_ANDROID_DEVICE: ready.device.id, TESTNOVA_ANDROID_PACKAGE: ready.apk.packageName, ...(run.recording ? {} : { TESTNOVA_VIDEO: 'off' }) };
+        run.device = `${ready.device.name} · Android ${ready.device.androidVersion ?? '?'} · ${ready.apk.packageName} ${ready.apk.versionName ?? ''} (${ready.apk.versionCode})`;
+        run.android = { deviceId: ready.device.id, deviceName: ready.device.name, model: ready.device.model, androidVersion: ready.device.androidVersion, packageName: ready.apk.packageName, versionName: ready.apk.versionName, versionCode: ready.apk.versionCode, install: ready.install };
+        lane.version = ready.apk.versionName ?? String(ready.apk.versionCode);
+      }
+    } catch (e) {
+      reason = e.message;
+    }
+    if (reason) {
+      state.lanes[0].done = true;
+      Object.assign(lane, { status: 'unavailable', reason, endedAt: Date.now() });
+      run.errors.push(reason);
+      for (const t of run.tests) if (t.status === 'pending') t.browsers = { ...(t.browsers ?? {}), android: 'notrun' };
+    }
+  } else if (browsers[0] !== 'default') {
     const problems = await Promise.all(browsers.map((b) => launchProblem(b)));
     browsers.forEach((b, i) => {
       if (!problems[i]) return;
@@ -598,13 +645,16 @@ export function startRun(pid, moduleId, testKey, regressionId = null, { rerun = 
   const pick = carry ? module.tests.filter((t) => carry.keys.has(t.key)).map((t) => (t.idGenerated ? titlePattern(t.title) : `${titlePattern(t.id)}(?![\\w-])`)) : [];
   const grep = target ? ['--grep', titlePattern(target.title)] : carry ? ['--grep', pick.join('|')] : [];
   const cli = join(ROOT, 'node_modules', '@playwright', 'test', 'cli.js');
-  const baseArgs = TEST_CONFIG ? [cli, 'test', '-c', TEST_CONFIG, reporter, ...grep] : [cli, 'test', '-c', runConfig(ws, run.recording), module.spec, reporter, ...grep];
+  // Enterprise, native Android: Mobilewright tests on one phone, one lane; recording is set per run
+  const android = !TEST_CONFIG && androidOnly(ws);
+  if (android) run.device = 'Android phone';
+  const baseArgs = TEST_CONFIG ? [cli, 'test', '-c', TEST_CONFIG, reporter, ...grep] : [cli, 'test', '-c', android ? testConfig(ws) : runConfig(ws, run.recording), module.spec, reporter, ...grep];
   // one lane per browser, run in parallel (the self-test config runs as a single lane)
-  const browsers = TEST_CONFIG ? ['default'] : project.browsers;
+  const browsers = TEST_CONFIG ? ['default'] : android ? ['android'] : project.browsers;
   // each lane records the browser build Playwright runs, so reports can name the version tested
   run.lanes = browsers.map((browser) => ({ browser, version: BROWSER_VERSIONS[browser] ?? null, status: 'pending', reason: null, passed: 0, failed: 0, skipped: 0, blocked: 0, notrun: 0, exitCode: null, startedAt: null, endedAt: null }));
   const state = {
-    run, ws, baseArgs, evidence: join(store.runDir(id), 'evidence'), stopped: false, finished: false, timer: null,
+    run, ws, baseArgs, android, evidence: join(store.runDir(id), 'evidence'), stopped: false, finished: false, timer: null,
     lanes: browsers.map((browser) => ({ browser, events: join(store.runDir(id), browsers.length > 1 || browser !== 'default' ? `events-${browser}.jsonl` : 'events.jsonl'), offset: 0, partial: '', log: [], child: null, done: false, exitCode: null, total: 0 })),
   };
   state.timer = setInterval(() => drain(state), POLL_MS);

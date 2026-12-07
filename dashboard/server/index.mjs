@@ -28,6 +28,8 @@ import { startSync, syncNow, syncStatus } from './supabase.mjs';
 import { aiOptions, readAiSettings, saveAiSettings } from './ai-config.mjs';
 import { OPERATOR_ROUTES, authConfig, identify, sessionCookie, startSession } from './auth.mjs';
 import { inPlan, planStages } from './plan.mjs';
+import { MAX_APK, requireEnterprise, saveApk } from './enterprise.mjs';
+import { checkEvidence, listChecks, listDevices, markInterrupted, startCheck } from './android.mjs';
 import { MAX_UPLOAD, addFile, addLink, addNote, checkUrl, projectView, removeSource, saveProject } from './knowledge.mjs';
 import {
   approveStage, followForeignRuns, loadState, onPipeline, pipelineBusy, readStageFile, recoverPipeline, restartPipeline, retryStage, setReview, skipStage, stageLog, startPipeline, stopPipeline,
@@ -40,6 +42,7 @@ import { parseTestingTypes, sameTypes, testingTypeOptions } from './testing-type
 const PORT = Number(process.env.TESTNOVA_PORT ?? 5181);
 const JSON_TYPE = 'application/json; charset=utf-8';
 const PDF = 'application/pdf';
+const APK_TYPE = 'application/vnd.android.package-archive';
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const MEDIA = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.mp4': 'video/mp4', '.webm': 'video/webm', '.zip': 'application/zip',
@@ -186,6 +189,13 @@ async function mutate(req, res, [head, id, sub], url) {
     const saved = saveAiSettings(body);
     if (pid) broadcast({ type: 'pipeline', pipeline: pipelineView(loadState(pid)) });
     return reply(res, 200, { settings: saved });
+  }
+  // ── Enterprise: a device check (not an operator route: only the hosting PC drives its devices) ──
+  if (head === 'android' && id === 'checks' && !sub) {
+    const project = projectView(need(pid));
+    const devices = await listDevices();
+    const check = startCheck(pid, project, { deviceId: String(body.deviceId ?? ''), install: body.install !== false }, devices, () => broadcast({ type: 'android', projectId: pid }));
+    return reply(res, 202, check);
   }
   // ── Supabase mirror ──
   if (head === 'supabase' && id === 'sync') return reply(res, 200, await syncNow());
@@ -352,6 +362,47 @@ async function authRoute(req, res, id, local) {
   return reply(res, 404, { error: 'Not found' });
 }
 
+/**
+ * An Android app for an Enterprise project: the raw .apk as the body, its name in ?name=. The APK
+ * content type is not one a plain form or another website can send without a CORS preflight, which
+ * this server never approves. Only the PC hosting TestNova uploads apps.
+ */
+async function uploadApk(req, res, url, local) {
+  const drain = () => req.resume();
+  if (!local) {
+    drain();
+    return reply(res, 403, { error: 'Apps can only be uploaded on the PC hosting TestNova.' });
+  }
+  if (req.headers['content-type'] !== APK_TYPE) {
+    drain();
+    return reply(res, 415, { error: `Send the APK with content type ${APK_TYPE}.` });
+  }
+  const pid = projectOf(url);
+  const project = pid && projectView(pid);
+  try {
+    if (!project) throw Object.assign(new Error('Save the project first.'), { status: 409 });
+    requireEnterprise(project);
+    if (!project.platforms.includes('android')) throw Object.assign(new Error('Choose Native Android as a platform of this project, and save, before uploading an app.'), { status: 409 });
+  } catch (e) {
+    drain();
+    return reply(res, e.status ?? 400, { error: e.message });
+  }
+  const length = Number(req.headers['content-length']);
+  if (length > MAX_APK) {
+    drain();
+    return reply(res, 413, { error: `The APK is larger than ${MAX_APK / 1024 / 1024} MB.` });
+  }
+  let saved;
+  try {
+    saved = await saveApk(pid, req, { name: url.searchParams.get('name') });
+  } catch (e) {
+    drain(); // a refusal before the body was read
+    throw e;
+  }
+  broadcast({ type: 'projects' });
+  return reply(res, 201, saved);
+}
+
 async function route(req, res, url) {
   const parts = url.pathname.split('/').filter(Boolean).slice(1).map(decodeURIComponent);
   const [head, id, sub] = parts;
@@ -361,6 +412,7 @@ async function route(req, res, url) {
   if (!local && !req.who.email) return reply(res, 401, { error: 'Sign in to use TestNova from another computer.', signIn: true });
   if (!local && !req.who.role) return reply(res, 403, { error: `${req.who.email} is not on the TestNova team.`, signIn: true });
   req.canOperate = req.who.role === 'operator';
+  if (req.method === 'POST' && head === 'project' && id === 'apk' && !sub) return uploadApk(req, res, url, local);
   if (req.method !== 'GET') return mutate(req, res, parts, url);
 
   if (head === 'events') {
@@ -391,6 +443,15 @@ async function route(req, res, url) {
     });
   }
   if (head === 'project' && !id) return reply(res, 200, { project: pid ? projectView(pid) : null, canControl: isLocal(req), testingTypes: testingTypeOptions() });
+  // ── Enterprise: Android devices and device checks ──
+  if (head === 'android' && id === 'devices' && !sub) return reply(res, 200, { devices: await listDevices(), canControl: isLocal(req) });
+  if (head === 'android' && id === 'checks' && !sub) return reply(res, 200, { checks: pid ? listChecks(need(pid)) : [], canControl: isLocal(req) });
+  if (head === 'android' && id === 'checks' && sub) {
+    const file = checkEvidence(need(pid), sub, parts[3]);
+    if (!file) return reply(res, 404, { error: 'No such evidence' });
+    res.writeHead(200, { 'content-type': file.type, 'cache-control': 'no-store' });
+    return createReadStream(file.path).pipe(res);
+  }
   if (head === 'pipeline' && !id) return reply(res, 200, { pipeline: pid ? pipelineView(loadState(pid)) : null, canControl: req.canOperate });
   if (head === 'pipeline' && id === 'live') return reply(res, 200, pid ? liveFrame(pid, Number(url.searchParams.get('stage')), Number(url.searchParams.get('since') ?? 0)) : { state: 'off' });
   if (head === 'pipeline' && id === 'log') return reply(res, 200, stageLog(pid, Number(url.searchParams.get('stage')), Number(url.searchParams.get('attempt'))));
@@ -466,6 +527,8 @@ async function route(req, res, url) {
 }
 
 for (const pid of projectIds()) ensureWorkspace(pid);
+// a device check cannot survive a restart
+for (const pid of projectIds()) markInterrupted(pid);
 recoverInterrupted();
 recoverPipeline();
 followForeignRuns();

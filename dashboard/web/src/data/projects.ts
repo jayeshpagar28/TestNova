@@ -57,7 +57,7 @@ export interface ProjectSummary {
   url: string;
   environment: string;
   browsers: string[];
-  plan?: 'default' | 'pro';
+  plan?: 'default' | 'pro' | 'enterprise';
   createdAt: string;
   updatedAt: string;
   pipeline: { status: PipelineStatus; current: number | null; passed: number; total?: number };

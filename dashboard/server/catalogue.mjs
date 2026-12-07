@@ -20,7 +20,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROOT, workspaceDir } from './workspace.mjs';
+import { ROOT, testConfig, workspaceDir } from './workspace.mjs';
 import { testTypeOf } from './testing-types.mjs';
 
 export { ROOT };
@@ -109,7 +109,7 @@ function listTests(ws, SPEC_DIR) {
     if (!existsSync(SPEC_DIR) || !readdirSync(SPEC_DIR).some((f) => f.endsWith('.spec.ts'))) return done({ tests: [], error: null });
     execFile(
       process.execPath,
-      [join(ROOT, 'node_modules', '@playwright', 'test', 'cli.js'), 'test', '-c', join(ws, 'playwright.config.ts'), 'tests/e2e', '--list', '--reporter=json'],
+      [join(ROOT, 'node_modules', '@playwright', 'test', 'cli.js'), 'test', '-c', testConfig(ws), 'tests/e2e', '--list', '--reporter=json'],
       // one project is enough to list: every browser runs the same tests
       { cwd: ws, maxBuffer: 64 * 1024 * 1024, timeout: 120_000, env: { ...process.env, TEST_BROWSERS: 'chromium', FORCE_COLOR: '0' } },
       (err, stdout, stderr) => {

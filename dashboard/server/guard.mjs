@@ -60,6 +60,16 @@ export function commandGuard(tool, input, protect = [], mode = null) {
     if (refused) return refused;
   }
 
+  // Enterprise Android: the phone belongs to a person. Agents reach it only through the phone tools,
+  // which cannot install, uninstall, clear data, open other apps or unlock it; tests run on it only
+  // through the TestNova runner, which prepares and holds the phone (prompts/android.md §3, §6).
+  if (/(^|[\s;&|("'`/\\])(adb|mobilecli)(\.exe)?(?=[\s"'`;&|)]|$)/i.test(cmd) || /\bplatform-tools\b/i.test(cmd)) {
+    return 'Refused: adb and mobilecli are not allowed in the pipeline. Reach the phone only with the android_* phone tools; TestNova installs the app and runs the tests itself. Nothing may install, uninstall or clear an app, or change the phone.';
+  }
+  if (/\bmobilewright\b(?![./\\-])/i.test(cmd) || (/\bplaywright(\.cmd)?\s+test\b/i.test(cmd) && /android\.config/i.test(cmd) && !/--list\b/.test(cmd))) {
+    return 'Refused: Android tests run only through the TestNova runner (POST /runs), which prepares the phone and records the execution. Listing tests (--list) and the typecheck are allowed.';
+  }
+
   if (input?.run_in_background) {
     return 'Background commands are disabled in the pipeline: a background run ends your turn and the stage then waits on nothing. Run the command in the foreground with a bounded timeout (for Playwright: --global-timeout and --max-failures).';
   }

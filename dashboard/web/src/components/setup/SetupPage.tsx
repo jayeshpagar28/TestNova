@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  ArrowLeft, Camera, CheckCircle2, CircleAlert, Eye, EyeOff, FileImage, FileSpreadsheet, FileText, Globe, KeyRound, Layers, Link2, Loader2, Lock, Menu, NotebookPen, Palette, Plus, Rocket,
+  ArrowLeft, Camera, CheckCircle2, CircleAlert, Eye, EyeOff, FileImage, FileSpreadsheet, FileText, Globe, KeyRound, Layers, Link2, Loader2, Lock, Menu, MonitorSmartphone, NotebookPen, Palette, Plus, Rocket, Smartphone,
   ShieldAlert, ShieldCheck, Trash2, Upload, Workflow, X, type LucideIcon,
 } from 'lucide-react';
 import { Card, CardTitle } from '../Card';
@@ -10,7 +10,8 @@ import { EASE_OUT } from '../../theme';
 import { goDashboard, goPipeline, goSetup } from '../../lib/router';
 import { projectsChanged, selectProject } from '../../data/projects';
 import { ProjectList } from './ProjectList';
-import { ApiError, BROWSERS, PLANS, fmtSize, pipelineApi, planLabel, setupApi, typesLabel, useProject, type Browser, type Plan, type Project, type Source, type TestingType, type TestingTypeKey } from '../../data/setup';
+import { DeviceCheckCard } from './DeviceCheckCard';
+import { ApiError, BROWSERS, PLANS, PLATFORM_CHOICES, fmtSize, pipelineApi, planLabel, setupApi, typesLabel, useProject, type Apk, type Browser, type Plan, type Platform, type Project, type Source, type TestingType, type TestingTypeKey } from '../../data/setup';
 
 const ACCEPT = '.pdf,.docx,.xlsx,.csv,.md,.txt,.png,.jpg,.jpeg,.gif,.webp';
 
@@ -130,6 +131,118 @@ function SourceChip({ s, onRemove, disabled }: { s: Source; onRemove: () => void
   );
 }
 
+/**
+ * The outcome of uploading an APK chosen before the project was created: the new project's Setup
+ * page mounts afresh, so the message is handed over here.
+ */
+let apkNotice: { ok: boolean; text: string } | null = null;
+const takeApkNotice = () => {
+  const n = apkNotice;
+  apkNotice = null;
+  return n;
+};
+
+/**
+ * Enterprise: the Android app versions uploaded for this project. Until the project is saved with
+ * Native Android, the APK is only chosen here and uploaded right after the save.
+ */
+function AndroidAppCard({ project, disabled, onUploaded, chosen, onChoose }: { project: Project | null; disabled: boolean; onUploaded: (apks: Apk[]) => void; chosen: File | null; onChoose: (f: File | null) => void }) {
+  const [notice] = useState(takeApkNotice);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(notice && !notice.ok ? notice.text : '');
+  const [added, setAdded] = useState(notice?.ok ? notice.text : '');
+  const picker = useRef<HTMLInputElement>(null);
+  const saved = project?.plan === 'enterprise' && (project.platforms ?? []).includes('android');
+  const apks = project?.apks ?? [];
+
+  const choose = (file: File | undefined) => {
+    setError('');
+    if (picker.current) picker.current.value = '';
+    if (!file) return;
+    if (!/\.apk$/i.test(file.name)) return setError(`${file.name}: Choose an .apk file.`);
+    if (file.size > 500 * 1024 * 1024) return setError(`${file.name}: The APK is larger than 500 MB.`);
+    onChoose(file);
+  };
+
+  const upload = async (file: File | undefined) => {
+    if (!file) return;
+    setError('');
+    setAdded('');
+    setBusy(true);
+    try {
+      if (!/\.apk$/i.test(file.name)) throw new Error('Choose an .apk file.');
+      const r = await setupApi.uploadApk(file);
+      onUploaded(r.apks);
+      setAdded(`${r.apk.packageName} ${r.apk.versionName ?? ''} (${r.apk.versionCode}) uploaded.`);
+    } catch (e) {
+      setError(`${file.name}: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+      if (picker.current) picker.current.value = '';
+    }
+  };
+
+  return (
+    <Card delay={0.13} className="p-5" label="Android app">
+      <CardTitle right={<Smartphone size={15} className="text-ink-3" />}>Android app</CardTitle>
+      {!saved ? (
+        <>
+          <p className="mt-1 text-[12px] text-ink-3">Choose the .apk to test, up to 500 MB. It is uploaded and checked with the Android SDK on this PC when you {project ? 'save' : 'create the project'}. The file stays on this PC.</p>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <input ref={picker} type="file" accept=".apk,application/vnd.android.package-archive" className="hidden" onChange={(e) => choose(e.target.files?.[0])} />
+            <button onClick={() => picker.current?.click()} disabled={disabled} className="flex items-center gap-2 rounded-full border border-line-2 px-3.5 py-1.5 text-[12.5px] text-ink hover:border-lilac/50 disabled:opacity-40">
+              <Upload size={13} /> {chosen ? 'Choose another APK' : 'Choose APK'}
+            </button>
+            {chosen && (
+              <span className="flex min-w-0 items-center gap-2 text-[12px] text-ink-2">
+                <span className="break-all">{chosen.name} · {fmtSize(chosen.size)}</span>
+                <button onClick={() => onChoose(null)} disabled={disabled} className="text-ink-3 underline hover:text-ink">Remove</button>
+              </span>
+            )}
+          </div>
+          {error && <p role="alert" className="mt-3 rounded-xl border border-bad/40 bg-bad/10 px-3 py-2 text-[12.5px] text-ink">{error}</p>}
+        </>
+      ) : (
+        <>
+          <p className="mt-1 text-[12px] text-ink-3">Upload the .apk to test, up to 500 MB. TestNova reads its package and version with the Android SDK on this PC and keeps every version; the newest is the one tested. The file stays on this PC.</p>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <input ref={picker} type="file" accept=".apk,application/vnd.android.package-archive" className="hidden" onChange={(e) => upload(e.target.files?.[0])} />
+            <button onClick={() => picker.current?.click()} disabled={disabled || busy} className="flex items-center gap-2 rounded-full border border-line-2 px-3.5 py-1.5 text-[12.5px] text-ink hover:border-lilac/50 disabled:opacity-40">
+              {busy ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />} {busy ? 'Uploading and checking…' : 'Upload APK'}
+            </button>
+            {added && <span role="status" className="flex items-center gap-1.5 text-[12px] text-good"><CheckCircle2 size={13} /> {added}</span>}
+          </div>
+          {error && <p role="alert" className="mt-3 rounded-xl border border-bad/40 bg-bad/10 px-3 py-2 text-[12.5px] text-ink">{error}</p>}
+          {apks.length > 0 && (
+            <ul className="mt-4 flex flex-col gap-2">
+              {apks.map((a, i) => (
+                <li key={a.id} className="min-w-0 rounded-2xl border border-line bg-white/[0.02] p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="break-all text-[13px] text-ink">{a.label ?? a.packageName}</span>
+                    <span className="text-[12px] text-ink-2">{a.versionName ?? '—'} ({a.versionCode})</span>
+                    {i === 0 && <span className="rounded-full border border-good/40 bg-good/10 px-2 py-0.5 text-[10.5px] text-good">Tested</span>}
+                    {a.signature.checked && !a.signature.valid && <span className="rounded-full border border-bad/40 bg-bad/10 px-2 py-0.5 text-[10.5px] text-bad">Not signed</span>}
+                  </div>
+                  <dl className="mt-1.5 grid grid-cols-1 gap-x-4 gap-y-0.5 text-[11.5px] sm:grid-cols-2">
+                    <div className="flex min-w-0 gap-1.5"><dt className="text-ink-3">Package</dt><dd className="break-all text-ink-2">{a.packageName}</dd></div>
+                    <div className="flex min-w-0 gap-1.5"><dt className="text-ink-3">Android</dt><dd className="text-ink-2">min SDK {a.minSdk ?? '—'} · target {a.targetSdk ?? '—'}</dd></div>
+                    <div className="flex min-w-0 gap-1.5"><dt className="text-ink-3">Launch</dt><dd className="break-all text-ink-2">{a.launchableActivity ?? 'No launcher activity'}</dd></div>
+                    <div className="flex min-w-0 gap-1.5"><dt className="text-ink-3">CPU</dt><dd className="text-ink-2">{a.abis.length ? a.abis.join(', ') : 'Any'}</dd></div>
+                    <div className="flex min-w-0 gap-1.5"><dt className="text-ink-3">Signature</dt><dd className="text-ink-2">{a.signature.checked ? (a.signature.valid ? 'Verified' : 'Does not verify') : 'Not checked'}{a.debuggable ? ' · debuggable' : ''}</dd></div>
+                    <div className="flex min-w-0 gap-1.5"><dt className="text-ink-3">File</dt><dd className="break-all text-ink-2">{a.originalName} · {fmtSize(a.size)} · {new Date(a.uploadedAt).toLocaleString()}</dd></div>
+                  </dl>
+                  {a.signature.detail && a.signature.checked && !a.signature.valid && <p className="mt-1.5 text-[11.5px] text-bad">{a.signature.detail}</p>}
+                  {!a.launchableActivity && <p className="mt-1.5 text-[11.5px] text-warn">This app has no launcher activity, so it cannot be opened from the home screen.</p>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </Card>
+  );
+}
+
 const readBase64 = (file: File) =>
   new Promise<string>((resolve, reject) => {
     const r = new FileReader();
@@ -154,6 +267,10 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
   const [testingTypes, setTestingTypes] = useState<TestingTypeKey[]>([]);
   // a new project starts on Default with recording off
   const [plan, setPlan] = useState<Plan>('default');
+  // Enterprise only
+  const [platforms, setPlatforms] = useState<Platform[]>(['web']);
+  // an APK chosen before the project is saved with Native Android; uploaded right after the save
+  const [apkFile, setApkFile] = useState<File | null>(null);
   const [recording, setRecording] = useState(false);
   const [roles, setRoles] = useState<RoleForm[]>([{ name: 'Default', username: '', password: '', saved: null }]);
   const [urlCheck, setUrlCheck] = useState<{ state: 'idle' | 'checking' | 'ok' | 'bad'; text: string }>({ state: 'idle', text: '' });
@@ -176,6 +293,7 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
     setBrowsers(project.browsers);
     setTestingTypes(project.testingTypes ?? []);
     setPlan(project.plan ?? 'pro');
+    setPlatforms(project.platforms ?? ['web']);
     setRecording(project.evidence?.recording ?? true);
     setRoles(project.roles.map((r) => ({ name: r.name, username: '', password: '', saved: r.credentials })));
   }, [project?.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -208,20 +326,32 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
         browsers,
         testingTypes,
         plan,
+        ...(plan === 'enterprise' ? { platforms } : {}),
         evidence: { screenshots: true, recording },
         roles: roles.map((r) => ({ name: r.name, username: r.username || undefined, password: r.password || undefined })),
       });
+      let apks = saved.apks;
+      if (apkFile && saved.plan === 'enterprise' && (saved.platforms ?? []).includes('android')) {
+        try {
+          const r = await setupApi.uploadApk(apkFile, saved.id);
+          apks = r.apks;
+          apkNotice = { ok: true, text: `${r.apk.packageName} ${r.apk.versionName ?? ''} (${r.apk.versionCode}) uploaded.` };
+        } catch (e) {
+          apkNotice = { ok: false, text: `The project was saved, but ${apkFile.name} was not uploaded: ${(e as Error).message}` };
+        }
+        setApkFile(null);
+      }
       if (fresh) {
         // a new project: show it (every page remounts with its data) and continue on its Setup
         goSetup();
         selectProject(saved.id, canControl);
         return;
       }
-      setProject(saved);
+      setProject({ ...saved, apks });
       setRoles(saved.roles.map((r) => ({ name: r.name, username: '', password: '', saved: r.credentials })));
       setSavedAt(Date.now());
       projectsChanged(); // the plan decides which pages and controls this project has
-      setUrlCheck({ state: 'ok', text: 'Reachable (checked on save)' });
+      if (web) setUrlCheck({ state: 'ok', text: 'Reachable (checked on save)' });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -286,9 +416,15 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
 
   if (project === undefined) return <p className="py-20 text-center text-[13px] text-ink-3">Loading project…</p>;
 
+  // an Enterprise project without web needs no URL or browsers
+  const web = plan !== 'enterprise' || platforms.includes('web');
+  const savedPlatforms = project?.platforms ?? ['web'];
+
   const dirty = !project || name !== project.name || url !== project.url || environment !== project.environment || browsers.join() !== project.browsers.join()
     || [...testingTypes].sort().join() !== [...(project.testingTypes ?? [])].sort().join()
     || plan !== (project.plan ?? 'pro') || recording !== (project.evidence?.recording ?? true)
+    || (plan === 'enterprise' && platforms.join() !== savedPlatforms.join())
+    || (apkFile !== null && plan === 'enterprise' && platforms.includes('android'))
     || roles.some((r) => r.username || r.password) || roles.map((r) => r.name).join() !== project.roles.map((r) => r.name).join();
   const byStatus = (st: Source['status'][]) => (project?.sources ?? []).filter((s) => st.includes(s.status)).length;
   const missingCreds = project?.roles.filter((r) => !r.credentials.username || !r.credentials.password) ?? [];
@@ -332,9 +468,9 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
               </Field>
               <div className="sm:col-span-2">
                 <Field
-                  label="Application URL"
+                  label={web ? 'Application URL' : 'Web application URL (optional)'}
                   error={urlCheck.state === 'bad' ? urlCheck.text : null}
-                  hint={urlCheck.state === 'ok' ? <span className="text-good">{urlCheck.text}</span> : urlCheck.state === 'checking' ? urlCheck.text : 'Checked for reachability from this PC before it is saved'}
+                  hint={urlCheck.state === 'ok' ? <span className="text-good">{urlCheck.text}</span> : urlCheck.state === 'checking' ? urlCheck.text : web ? 'Checked for reachability from this PC before it is saved' : 'Not used while only Native Android is tested'}
                 >
                   <div className="flex gap-2">
                     <input className={input} value={url} onChange={(e) => { setUrl(e.target.value); setUrlCheck({ state: 'idle', text: '' }); }} onBlur={checkUrl} placeholder="https://qa.example.com" inputMode="url" disabled={disabled} />
@@ -345,7 +481,7 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
                 </Field>
               </div>
               <div className="sm:col-span-2">
-                <span className="text-[12px] text-ink-2">Browsers to test</span>
+                <span className="text-[12px] text-ink-2">Browsers to test{!web && <span className="text-ink-3"> (not used while only Native Android is tested)</span>}</span>
                 <div className="mt-1.5 flex flex-wrap gap-2" role="group" aria-label="Browsers to test">
                   {BROWSERS.map((b) => {
                     const on = browsers.includes(b.id);
@@ -372,7 +508,7 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
               <legend className="contents">
                 <CardTitle right={<Workflow size={15} className="text-ink-3" />}>Plan</CardTitle>
               </legend>
-              <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
                 {PLANS.map((p) => (
                   <label
                     key={p.id}
@@ -389,6 +525,53 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
               </div>
             </fieldset>
           </Card>
+
+          {plan === 'enterprise' && (
+            <Card delay={0.12} className="p-5" label="Platforms">
+              <fieldset disabled={disabled} className="min-w-0">
+                <legend className="contents">
+                  <CardTitle right={<MonitorSmartphone size={15} className="text-ink-3" />}>Platforms</CardTitle>
+                </legend>
+                <p className="mt-1 text-[12px] text-ink-3">What this project tests. Android testing runs on a physical Android device connected to this PC.</p>
+                <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                  {PLATFORM_CHOICES.map((c) => {
+                    const on = platforms.join() === c.platforms.join();
+                    return (
+                      <label
+                        key={c.id}
+                        htmlFor={`platform-${c.id}`}
+                        className={`flex cursor-pointer items-start gap-3 rounded-2xl border p-3 transition ${on ? 'border-lilac/50 bg-lilac/10 shadow-[0_0_12px_rgb(169_156_255/0.15)]' : 'border-line bg-white/[0.02] hover:border-line-2'}`}
+                      >
+                        <input id={`platform-${c.id}`} type="radio" name="platform" className="mt-1 accent-[#a99cff]" checked={on} onChange={() => setPlatforms(c.platforms)} aria-describedby={`platform-${c.id}-text`} />
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-[13px] text-ink">{c.label}</span>
+                          <span id={`platform-${c.id}-text`} className="mt-0.5 block text-[11.5px] leading-snug text-ink-3">{c.text}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+                {platforms.includes('android') && platforms.includes('web') && (
+                  <p className="mt-3 rounded-xl border border-warn/40 bg-warn/10 px-3 py-2 text-[12px] text-ink">
+                    Web + Native Android together is being built. You can save this choice and upload the app now; the AI Pipeline starts for this project once the combined pipeline (both platforms and the data checks between them) is available. Choose Native Android alone to run the Android pipeline now.
+                  </p>
+                )}
+                {platforms.length === 1 && platforms[0] === 'android' && (
+                  <p className="mt-3 rounded-xl border border-line bg-white/[0.02] px-3 py-2 text-[12px] text-ink-2">
+                    The AI Pipeline explores and tests the app on a physical Android phone connected to this PC, then writes Mobilewright tests and runs them there. Keep the phone connected and unlocked while it runs (Developer options → Stay awake helps). Android runs use Full Coverage.
+                  </p>
+                )}
+              </fieldset>
+            </Card>
+          )}
+
+          {plan === 'enterprise' && platforms.includes('android') && (
+            // keyed so a notice from the upload after a save is read by a freshly mounted card
+            <AndroidAppCard key={`${project?.id ?? 'new'}-${(project?.platforms ?? []).join()}-${project?.plan}`} project={project} disabled={disabled} chosen={apkFile} onChoose={setApkFile} onUploaded={(apks) => setProject((p) => (p ? { ...p, apks } : p))} />
+          )}
+          {project?.plan === 'enterprise' && (project.platforms ?? []).includes('android') && plan === 'enterprise' && platforms.includes('android') && (
+            <DeviceCheckCard project={project} disabled={disabled} />
+          )}
 
           <Card delay={0.15} className="p-5" label="Testing type">
             <fieldset disabled={disabled} className="min-w-0">
@@ -438,9 +621,9 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
 
           <Card delay={0.18} className="p-5" label="Evidence">
             <CardTitle right={<Camera size={15} className="text-ink-3" />}>Evidence</CardTitle>
-            <p className="mt-1 text-[12px] text-ink-3">Defect screenshots are always captured, on both plans.</p>
+            <p className="mt-1 text-[12px] text-ink-3">Defect screenshots are always captured, on every plan.</p>
             {plan === 'default' ? (
-              <p className="mt-2 text-[12px] text-ink-3">Screen recording is part of the Pro plan.</p>
+              <p className="mt-2 text-[12px] text-ink-3">Screen recording is part of the Pro and Enterprise plans.</p>
             ) : (
               <label htmlFor="screen-recording" className="mt-3 flex cursor-pointer items-start gap-3 rounded-2xl border border-line bg-white/[0.02] p-3">
                 <input id="screen-recording" type="checkbox" className="mt-1 accent-[#a99cff]" checked={recording} disabled={disabled} onChange={(e) => setRecording(e.target.checked)} aria-describedby="screen-recording-text" />
@@ -494,7 +677,7 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
               whileHover={disabled ? undefined : { scale: 1.02 }}
               whileTap={disabled ? undefined : { scale: 0.98 }}
               onClick={save}
-              disabled={disabled || saving || !name.trim() || !url.trim() || !browsers.length}
+              disabled={disabled || saving || !name.trim() || (web && (!url.trim() || !browsers.length))}
               className="flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-[13px] font-medium text-[#111] disabled:opacity-40"
             >
               {saving ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />}
@@ -568,6 +751,12 @@ export function SetupPage({ onMenu, fresh = false }: { onMenu: () => void; fresh
                 <dt className="text-ink-3">Environment</dt><dd className="text-ink">{project.environment}</dd>
                 <dt className="text-ink-3">Browsers</dt><dd className="text-ink">{project.browsers.map((b) => BROWSERS.find((x) => x.id === b)?.label).join(', ')}</dd>
                 <dt className="text-ink-3">Plan</dt><dd className="text-ink">{planLabel(project.plan ?? 'pro')}</dd>
+                {project.plan === 'enterprise' && (
+                  <>
+                    <dt className="text-ink-3">Platforms</dt><dd className="text-ink">{PLATFORM_CHOICES.find((c) => c.platforms.join() === (project.platforms ?? ['web']).join())?.label}</dd>
+                    {(project.platforms ?? []).includes('android') && <><dt className="text-ink-3">Android app</dt><dd className="break-all text-ink">{project.apks?.[0] ? `${project.apks[0].packageName} ${project.apks[0].versionName ?? ''} (${project.apks[0].versionCode})` : 'Not uploaded'}</dd></>}
+                  </>
+                )}
                 <dt className="text-ink-3">Testing type</dt><dd className="text-ink">{typesLabel(typeOptions, project.testingTypes)}</dd>
                 <dt className="text-ink-3">Recording</dt><dd className="text-ink">{project.evidence?.recording ?? true ? 'On (failed tests)' : 'Off'}</dd>
                 <dt className="text-ink-3">Roles</dt>

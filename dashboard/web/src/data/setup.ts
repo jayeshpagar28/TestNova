@@ -46,12 +46,41 @@ export const typesLabel = (options: TestingTypeOption[], keys: TestingTypeKey[] 
     ? options.filter((o) => o.key && keys.includes(o.key)).map((o) => o.label).join(' + ') || keys.join(' + ')
     : options.find((o) => o.key === null)?.label ?? 'Full Coverage (Current Behaviour)';
 
-export type Plan = 'default' | 'pro';
+export type Plan = 'default' | 'pro' | 'enterprise';
 export const PLANS: { id: Plan; label: string; text: string }[] = [
   { id: 'default', label: 'Default', text: 'Business analysis, test planning, human-like testing, defect analysis and the QA report. No test automation.' },
   { id: 'pro', label: 'Pro', text: 'The full 8-stage pipeline, including the Playwright automation and the Test Healer runs.' },
+  { id: 'enterprise', label: 'Enterprise', text: 'Web and native Android apps on real Android devices, with checks that data stays in step between them.' },
 ];
 export const planLabel = (plan: Plan) => PLANS.find((p) => p.id === plan)?.label ?? plan;
+
+/** Enterprise only: what a project tests. */
+export type Platform = 'web' | 'android';
+export const PLATFORM_CHOICES: { id: string; platforms: Platform[]; label: string; text: string }[] = [
+  { id: 'web', platforms: ['web'], label: 'Web', text: 'The web application in desktop browsers, as on Pro.' },
+  { id: 'android', platforms: ['android'], label: 'Native Android', text: 'The Android app (APK) on a physical Android device. No web URL is needed.' },
+  { id: 'both', platforms: ['web', 'android'], label: 'Web + Native Android', text: 'Both, and whether data entered on one shows up correctly on the other.' },
+];
+
+/** One uploaded APK version, as the Android SDK read it. */
+export interface Apk {
+  id: string;
+  originalName: string;
+  size: number;
+  sha256: string;
+  uploadedAt: string;
+  packageName: string;
+  versionName: string | null;
+  versionCode: string;
+  minSdk: string | null;
+  targetSdk: string | null;
+  label: string | null;
+  launchableActivity: string | null;
+  abis: string[];
+  permissions: string[];
+  debuggable: boolean;
+  signature: { checked: boolean; valid: boolean | null; certificateSha256?: string | null; detail?: string };
+}
 
 /** Failure screenshots are always captured; recording keeps a video of failed tests. */
 export interface Evidence {
@@ -67,6 +96,10 @@ export interface Project {
   browsers: Browser[];
   testingTypes?: TestingTypeKey[];
   plan: Plan;
+  /** ['web'] on Default and Pro. */
+  platforms?: Platform[];
+  /** Enterprise only: uploaded app versions, newest first (the first is the one tested). */
+  apks?: Apk[];
   evidence: Evidence;
   roles: Role[];
   sources: Source[];
@@ -170,12 +203,61 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 export const setupApi = {
   project: () => call<{ project: Project | null; canControl: boolean; testingTypes?: TestingTypeOption[] }>('GET', 'project'),
   checkUrl: (url: string) => call<{ reachable: boolean; status: number | null; error?: string; ms: number; finalUrl?: string }>('POST', 'project/check-url', { url }),
-  save: (body: { id?: string; name: string; url: string; environment: string; browsers: Browser[]; testingTypes: TestingTypeKey[]; plan: Plan; evidence: Evidence; roles: { name: string; username?: string; password?: string }[] }) =>
+  save: (body: { id?: string; name: string; url: string; environment: string; browsers: Browser[]; testingTypes: TestingTypeKey[]; plan: Plan; platforms?: Platform[]; evidence: Evidence; roles: { name: string; username?: string; password?: string }[] }) =>
     call<Project>('POST', 'project', body),
+  /**
+   * The raw file: an APK can be far larger than a knowledge source. `projectId` names a project that
+   * was just created and is not yet the one on screen.
+   */
+  uploadApk: async (file: File, projectId?: string) => {
+    const path = `project/apk?name=${encodeURIComponent(file.name)}`;
+    const res = await fetch(`/api/${projectId ? `${path}&project=${encodeURIComponent(projectId)}` : withProject(path)}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/vnd.android.package-archive' },
+      body: file,
+    });
+    const data = (await res.json().catch(() => ({}))) as { apk?: Apk; apks?: Apk[]; error?: string };
+    if (!res.ok || !data.apks) throw new ApiError(data.error ?? `Upload failed: HTTP ${res.status}`, null);
+    return data as { apk: Apk; apks: Apk[] };
+  },
   addFile: (name: string, data: string) => call<Source>('POST', 'project/sources', { kind: 'file', name, data }),
   addLink: (url: string) => call<Source>('POST', 'project/sources', { kind: 'link', url }),
   addNote: (text: string) => call<Source>('POST', 'project/sources', { kind: 'note', text }),
   remove: (id: string) => call<object>('DELETE', `project/sources/${encodeURIComponent(id)}`),
+};
+
+/** A connected Android device. Only a physical, online one can be used. */
+export interface AndroidDevice {
+  id: string;
+  name: string;
+  model: string | null;
+  androidVersion: string | null;
+  type: string;
+  state: string;
+  usable: boolean;
+  reason: string | null;
+}
+export interface DeviceCheckStep { name: string; status: 'running' | 'passed' | 'failed' | 'warning'; ms: number | null; detail: string | null }
+/** Install and launch of the app on a device, with its evidence. */
+export interface DeviceCheck {
+  id: string;
+  status: 'running' | 'passed' | 'failed';
+  startedAt: number;
+  endedAt: number | null;
+  device: { id: string; name: string; model: string | null; androidVersion: string | null; screen?: string };
+  app: { packageName: string; label?: string | null; versionName?: string | null; versionCode?: string };
+  install: boolean;
+  steps: DeviceCheckStep[];
+  evidence: ('screenshot.png' | 'recording.mp4')[];
+  error: string | null;
+  advice: string | null;
+}
+
+export const androidApi = {
+  devices: () => call<{ devices: AndroidDevice[]; canControl: boolean }>('GET', 'android/devices'),
+  checks: () => call<{ checks: DeviceCheck[]; canControl: boolean }>('GET', 'android/checks'),
+  start: (deviceId: string, install: boolean) => call<DeviceCheck>('POST', 'android/checks', { deviceId, install }),
+  evidence: (check: DeviceCheck, file: 'screenshot.png' | 'recording.mp4') => `/api/${withProject(`android/checks/${encodeURIComponent(check.id)}/${file}`)}`,
 };
 
 /** off: no live browser for this stage; waiting: running, browser not open yet; live: frame available. */

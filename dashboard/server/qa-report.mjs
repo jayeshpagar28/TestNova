@@ -20,6 +20,7 @@ import { join, relative, sep } from 'node:path';
 import { OPEN_STATUSES, DEFECT_STATUSES, counts as storedCounts, finished, storeFor } from './store.mjs';
 import { projectConfig } from './project.mjs';
 import { workspaceDir } from './workspace.mjs';
+import { listApks } from './enterprise.mjs';
 import { testingAi } from './ai-config.mjs';
 import { explainFailure, explainError } from './plain.mjs';
 import { dmy, numbered } from './formats.mjs';
@@ -62,7 +63,7 @@ const THEMES = [
 ];
 
 const pct = (n, d) => (d ? Math.round((n / d) * 1000) / 10 : null);
-const browserName = (b) => ({ chromium: 'Chromium', firefox: 'Firefox', webkit: 'WebKit' })[b] ?? b;
+const browserName = (b) => ({ chromium: 'Chromium', firefox: 'Firefox', webkit: 'WebKit', android: 'Android app (Mobilewright)' })[b] ?? b;
 
 /** Standard level for a recorded priority / severity, and how it was arrived at. */
 function classify(raw, map, by) {
@@ -556,7 +557,7 @@ export async function buildQaReport(pid, { runId = null, moduleId = null, now = 
     ...(manual ? { manual: true } : {}),
     reportId: `TNR-${pid.toUpperCase()}-${stamp.getFullYear()}${two(stamp.getMonth() + 1)}${two(stamp.getDate())}-${two(stamp.getHours())}${two(stamp.getMinutes())}${two(stamp.getSeconds())}`,
     scope: runId ? 'execution' : moduleId ? 'module' : 'consolidated',
-    project: { id: pid, name: project.name, url: project.url ?? NOT_PROVIDED, environment: project.environment ?? NOT_PROVIDED },
+    project: { id: pid, name: project.name, url: project.url || (listApks(pid)[0] ? `Android app ${listApks(pid)[0].packageName} ${listApks(pid)[0].versionName ?? listApks(pid)[0].versionCode}` : NOT_PROVIDED), environment: project.environment ?? NOT_PROVIDED },
     build: NOT_PROVIDED,
     browsers: [...browsers].map(([name, version]) => ({ name: browserName(name), version: version ?? null, versionNote: version ? null : shipped[name] ? `Not recorded by the execution; this TestNova installation runs ${browserName(name)} ${shipped[name]}` : 'Not recorded' })),
     device: manual ? (manual.viewport ? `Desktop browser, ${manual.viewport} viewport` : NOT_PROVIDED) : viewport ? `Desktop browser profile, ${viewport.width} × ${viewport.height} viewport (some tests also resize to mobile and tablet widths)` : NOT_PROVIDED,

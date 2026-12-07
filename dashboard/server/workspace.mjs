@@ -108,7 +108,29 @@ export const SCAFFOLD = [
   'tests/seed.spec.ts',
   'qa/README.md',
 ];
-const REFRESHED = ['prompts/master-prompt.md'];
+/**
+ * Enterprise projects that test native Android also get the Mobilewright framework (scaffold/android/
+ * → the workspace root): its own config and tsconfig, so the web framework's files stay as they are.
+ */
+export const ANDROID_SCAFFOLD = [
+  'android.config.ts',
+  'tsconfig.android.json',
+  'src/android/test.ts',
+  'src/android/global-setup.ts',
+  'src/android/screens/base.screen.ts',
+];
+const testsAndroid = (ws) => {
+  const p = readJson(join(ws, 'project.json'));
+  return p?.plan === 'enterprise' && Array.isArray(p.platforms) && p.platforms.includes('android');
+};
+/** An Enterprise project that tests native Android only: its tests are Mobilewright tests on a phone. */
+export const androidOnly = (ws) => {
+  const p = readJson(join(ws, 'project.json'));
+  return p?.plan === 'enterprise' && Array.isArray(p.platforms) && p.platforms.length === 1 && p.platforms[0] === 'android';
+};
+/** The Playwright Test config a workspace's tests run with: android.config.ts for an Android-only project. */
+export const testConfig = (ws) => (androidOnly(ws) && existsSync(join(ws, 'android.config.ts')) ? join(ws, 'android.config.ts') : join(ws, 'playwright.config.ts'));
+const REFRESHED = ['prompts/master-prompt.md', 'prompts/android.md'];
 /** Instruction folders, refreshed like the master prompt: the testing-type standards and pipeline rules. */
 const REFRESHED_DIRS = ['prompts/testing-types'];
 
@@ -121,6 +143,15 @@ export function ensureWorkspace(id) {
     if (existsSync(to) || !existsSync(from)) continue;
     mkdirSync(dirname(to), { recursive: true });
     copyFileSync(from, to);
+  }
+  if (testsAndroid(ws)) {
+    for (const rel of ANDROID_SCAFFOLD) {
+      const from = join(ROOT, 'scaffold', 'android', rel);
+      const to = join(ws, rel);
+      if (existsSync(to) || !existsSync(from)) continue;
+      mkdirSync(dirname(to), { recursive: true });
+      copyFileSync(from, to);
+    }
   }
   for (const rel of REFRESHED) {
     const from = join(ROOT, rel);

@@ -20,12 +20,15 @@ import { projectView, secretValues } from './knowledge.mjs';
 import { storeFor } from './store.mjs';
 import { writeDefectSheet } from './reports.mjs';
 import { writeQaReport } from './qa-render.mjs';
-import { ensureWorkspace, isProjectId, projectIds, workspaceDir } from './workspace.mjs';
+import { androidOnly, ensureWorkspace, isProjectId, projectIds, workspaceDir } from './workspace.mjs';
+import { prepareDevice } from './android.mjs';
+import { androidSession } from './android-tools.mjs';
+import { listApks } from './enterprise.mjs';
 import { guardHook } from './guard.mjs';
 import { liveBegin, liveEnd } from './live.mjs';
 import { CHECKPOINT_RULES, assessCheckpoint, clearCheckpoint, lastStepsFrom, readCheckpoint, resumeBrief } from './checkpoint.mjs';
 import { TESTING_TYPES, guardOf, isCombined, labelOf, needsAuthorization, planDir, resolveStage, resultsDir, sameTypes, stageParts, typeKeys, typeOf, typePrompt, unavailable } from './testing-types.mjs';
-import { inPlan, planName, planOf, planPrompt, planStages } from './plan.mjs';
+import { inPlan, planName, planOf, planPrompt, planStages, sameStages } from './plan.mjs';
 import { bugsWithoutScreenshot, failedWithoutScreenshot } from './manual.mjs';
 import { agentEnv, aiLabel, createExecution, currentChoice, listExecutions, recordStage, sameChoice, withAi } from './ai-config.mjs';
 
@@ -45,7 +48,7 @@ const PROTECTED_PIDS = () => [String(process.pid), String(process.ppid)];
  */
 function staleModules({ runs, kbModules, listFiles, mtime }) {
   const clock = (ms) => new Date(ms).toTimeString().slice(0, 5);
-  const shared = Math.max(mtime('src'), mtime('playwright.config.ts'));
+  const shared = Math.max(mtime('src'), mtime('playwright.config.ts'), mtime('android.config.ts'));
   const specs = listFiles('tests/e2e', (f) => /^\d+-.+\.spec\.ts$/.test(f));
   const out = [];
   for (const m of kbModules()) {
@@ -97,8 +100,8 @@ function ctx(pid, types = [], only = null, plan = 'pro') {
   };
   const read = (file) => readFileSync(join(W, file), 'utf8');
   const countRows = (file, re) => (exists(file) ? read(file).split(/\r?\n/).filter((l) => re.test(l)).length : 0);
-  const typecheck = () => new Promise((done) => {
-    execFile(process.execPath, [join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc'), '--noEmit', '-p', join(W, 'tsconfig.json')], { cwd: W, timeout: 180_000, maxBuffer: 8 << 20 }, (err, stdout) => {
+  const typecheck = (tsconfig = 'tsconfig.json') => new Promise((done) => {
+    execFile(process.execPath, [join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc'), '--noEmit', '-p', join(W, tsconfig)], { cwd: W, timeout: 180_000, maxBuffer: 8 << 20 }, (err, stdout) => {
       done(err ? { ok: false, output: stdout.split('\n').slice(0, 15).join('\n') } : { ok: true });
     });
   });
@@ -396,6 +399,35 @@ const STAGES = [
   },
 ];
 
+/**
+ * Enterprise, native Android (an Android-only project): the same 8 stages, outputs and checks, run by
+ * the Android agents on the connected phone. `phone`: the stage's agent drives the phone through the
+ * android_* tools (android-tools.mjs), so TestNova prepares the phone first and holds it for the
+ * stage. Stage 6 has no phone tools: its test runs go through the runner, which holds the phone itself.
+ */
+const ANDROID_STAGES = {
+  1: { agent: 'android-explorer', title: 'Read and analyze the helper docs and explore the Android app on the phone', phone: true },
+  3: { agent: 'android-test-planner', title: 'Create the Android test plan', phone: true },
+  4: { agent: 'android-tester', title: 'Test the app by hand on the phone', phone: true },
+  5: {
+    agent: 'android-test-generator', title: 'Generate the Mobilewright automation scripts', phone: true,
+    outputs: ['tests/e2e', 'src/android'],
+    async check({ listFiles, typecheck }) {
+      const specs = listFiles('tests/e2e', (f) => /^\d+-.+\.spec\.ts$/.test(f));
+      if (!specs.length) return 'No spec file (tests/e2e/NN-<module>.spec.ts) was written.';
+      const tc = await typecheck('tsconfig.android.json');
+      return tc.ok ? null : `Typecheck fails (tsconfig.android.json):\n${tc.output}`;
+    },
+    counts: async ({ listFiles, buildCatalogue }) => {
+      const c = await buildCatalogue();
+      return { specs: listFiles('tests/e2e', (f) => /^\d+-.+\.spec\.ts$/.test(f)).length, tests: c.modules.reduce((n, m) => n + m.tests.length, 0), screens: listFiles('src/android/screens', (f) => f.endsWith('.screen.ts') && f !== 'base.screen.ts').length };
+    },
+  },
+  6: { agent: 'android-test-healer', title: 'Run and heal the Android tests on the phone' },
+  7: { title: 'Classify failures and check the app signals' },
+};
+const androidStage = (def) => ({ ...def, ...(ANDROID_STAGES[def.n] ?? {}), android: true });
+
 const REVIEW_AFTER = new Set(STAGES.filter((s) => s.reviewable).map((s) => s.n));
 
 // ── state ───────────────────────────────────────────────────────────────────
@@ -446,8 +478,13 @@ const started = (state) => state.stages.some((s) => s.status !== 'waiting');
 /** The plan a run goes by: its own once it has started (an older run is Pro), else the project's. */
 const planForRun = (id, state) => planOf(started(state) ? state.plan : projectView(id)?.plan);
 
-/** A stage's definition as this run sees it (testing types swap the agents of stages 3 and 4). */
-const stageOf = (state, n) => resolveStage(STAGES[n - 1], state?.testingTypes);
+/**
+ * A stage's definition as this run sees it: testing types swap the agents of stages 3 and 4; an
+ * Android run (Enterprise, Android only) has the Android agents.
+ */
+const stageOf = (state, n) => (state?.platform === 'android' ? androidStage(STAGES[n - 1]) : resolveStage(STAGES[n - 1], state?.testingTypes));
+/** The platform a project's pipeline runs on: 'android' for an Enterprise project that tests Android only. */
+const platformOf = (id) => (androidOnly(workspaceDir(id)) ? 'android' : 'web');
 
 /**
  * The state plus each stage's static description, for the page. Before a run has started, the
@@ -461,13 +498,15 @@ export function view(state) {
   const wanted = project?.testingTypes ?? [];
   const testingTypes = ran ? typeKeys(state.testingTypes) : wanted;
   const plan = ran ? planOf(state.plan) : planOf(project?.plan);
-  const typed = { ...state, testingTypes };
+  const platform = ran ? (state.platform ?? 'web') : platformOf(state.projectId);
+  const typed = { ...state, testingTypes, platform };
   return {
     ...typed,
     testingTypeLabel: labelOf(testingTypes),
     pendingTestingType: ran && !sameTypes(wanted, testingTypes) ? { keys: wanted, label: labelOf(wanted) } : null,
     plan,
-    pendingPlan: ran && project && project.plan !== plan ? project.plan : null,
+    // a switch that changes stages; Pro ↔ Enterprise changes none and is applied on the next start
+    pendingPlan: ran && project && project.plan !== plan && !sameStages(project.plan, plan) ? project.plan : null,
     execution: state.execution ?? null,
     pendingAi: pendingAi(state),
     executions: listExecutions(state.projectId).map(({ id, label, plan: p, startedAt }) => ({ id, label, plan: p, startedAt })),
@@ -628,9 +667,15 @@ function stagePrompt(stageDef, project, apiBase, testingTypes = [], authorizatio
   // from stage 4 on, a typed run names only the modules its stage 3 put in scope
   const kb = stageDef.n >= 4 ? ctx(project.id, testingTypes, part).scopeModules() : ctx(project.id).kbModules();
   const q = `?project=${encodeURIComponent(project.id)}`;
+  const apk = stageDef.android ? listApks(project.id)[0] : null;
   return [
     `You are running stage ${stageDef.n} of the TestNova AI Pipeline: ${stageDef.name} — ${stageDef.title}.`,
-    `Project: "${project.name}" (id ${project.id}), ${project.url}, environment ${project.environment}, browsers ${project.browsers.join(', ')}.`,
+    stageDef.android
+      ? `Project: "${project.name}" (id ${project.id}), Enterprise plan, a native Android app: ${apk ? `${apk.label ?? apk.packageName} — package ${apk.packageName}, version ${apk.versionName ?? '?'} (${apk.versionCode})` : 'no APK uploaded'}, environment ${project.environment}. It runs on a physical Android phone connected to this PC${stageDef.device ? `: ${stageDef.device}` : ''}. There is no web URL and no browser.`
+      : `Project: "${project.name}" (id ${project.id}), ${project.url}, environment ${project.environment}, browsers ${project.browsers.join(', ')}.`,
+    stageDef.android ? 'Android rules: prompts/android.md. Read it before anything else: it adds to the master prompt and, where they differ for an app, it wins (screens instead of pages, the phone instead of a browser, the Android conditions instead of the web conditions, Mobilewright instead of the web Page Object Model).' : '',
+    stageDef.android && !stageDef.phone && [2, 7, 8].includes(stageDef.n) ? 'This project tests a native Android app, not a web application: where your instructions speak of pages, URLs, browsers, viewports or web signals (console errors, failed requests), read screens, the app, the phone, orientations, and the app signals TestNova records (crashes and "not responding" errors, failure screenshots and the screen\'s element tree). Android executions have no console or network signals: say so instead of reporting them as clean.' : '',
+    stageDef.android && stageDef.phone ? 'Phone tools: the mcp__android__* tools in your tool list drive the phone; TestNova installed the build under test on it and holds the phone for this stage. Never use adb or any other way to reach the phone.' : '',
     typePrompt(testingTypes, stageDef.n, part),
     authorizationLine(testingTypes, authorization),
     planPrompt(plan, stageDef.n),
@@ -639,6 +684,7 @@ function stagePrompt(stageDef, project, apiBase, testingTypes = [], authorizatio
     `Roles: ${project.roles.map((r) => `${r.name} (this workspace's .env: ${r.key ? `TEST_${r.key.toUpperCase()}_USERNAME/_PASSWORD` : 'TEST_USERNAME/TEST_PASSWORD'})`).join('; ')}.`,
     kb.length ? `Modules from the knowledge base: ${kb.map((m) => `${m.order}. ${m.id}`).join(', ')}.` : '',
     stageDef.n === 6 ? `The TestNova API base URL is ${apiBase}. Every call must name this project with ${q}. Start a module run with POST ${apiBase}/runs${q} and JSON {"moduleId":"<id>"}; poll GET ${apiBase}/runs/<run id>${q} until status is not "running".` : '',
+    stageDef.n === 6 && stageDef.android ? 'Android runs: the runner prepares the phone (connected, unlocked, the build under test installed) and holds it for the run; an execution that ends in "error" with a lane reason about the phone (locked, not connected, busy, install failed) is environment. Each test restarts the app, so a module takes longer than on the web: poll every 20 s.' : '',
     stageDef.n === 6 ? `After the first full run of a module, re-run it with JSON {"moduleId":"<id>","rerun":"failed"} (or "rerun": ["<test key>", ...]): TestNova re-runs the failed tests and every test whose code changed, and carries the other results from the module's last full run. When shared code (src/, playwright.config.ts) or the spec's shared part changed, it runs the whole module by itself and says why in "rerun.full". Either way the result is a whole-module execution for the stage check.` : '',
     'Follow your agent instructions and prompts/master-prompt.md exactly. You are running unattended: never ask a question, never wait for input; make the most reasonable choice, and record any assumption or blocker in your output files.',
     `Tools you may use: ${agentDefinition(stageDef.agent).tools.join(', ')}. Any other tool is refused. If a call is refused, do not give up: do the same thing with a permitted tool (for example Bash instead of PowerShell, or the reverse). Record a blocker only when no permitted tool can do it.`,
@@ -656,6 +702,7 @@ function stagePrompt(stageDef, project, apiBase, testingTypes = [], authorizatio
  * so even a run killed mid-way can be resumed.
  */
 async function runWithSdk(state, stageDef, project, apiBase, abort, opts = {}) {
+  if (stageDef.android) return runAndroidSdk(state, stageDef, project, apiBase, abort, opts);
   // Live preview (live.mjs): a passive viewer of the agent's browser. It only swaps the MCP server's
   // config for a wrapper that adds a DevTools port; with TESTNOVA_LIVE=0 or a non-Chromium project
   // the MCP server gets the project's own config, as before.
@@ -667,7 +714,29 @@ async function runWithSdk(state, stageDef, project, apiBase, abort, opts = {}) {
   }
 }
 
-async function runSdkStage(state, stageDef, project, apiBase, abort, { prompt, resumeSession, liveConfig, holder } = {}) {
+/**
+ * An Android stage (Enterprise, Android only). A phone stage first makes the phone ready (connected,
+ * unlocked, the newest APK installed) and opens the phone tools on it for the length of the attempt;
+ * the phone is held (locked) meanwhile and freed afterwards, whatever happens.
+ */
+async function runAndroidSdk(state, stageDef, project, apiBase, abort, opts) {
+  if (!stageDef.phone) return runSdkStage(state, stageDef, project, apiBase, abort, { ...opts, mcp: {} });
+  const ready = await prepareDevice(state.projectId, { deviceId: state.android?.deviceId ?? null, signal: abort.signal });
+  const device = `${ready.device.name}${ready.device.model ? ` (${ready.device.model})` : ''}, Android ${ready.device.androidVersion ?? '?'}`;
+  log(state, stageDef.n, { kind: 'system', text: `Phone: ${device}. ${ready.apk.packageName} ${ready.apk.versionName ?? ''} (${ready.apk.versionCode}) ${ready.install === 'kept' ? 'is installed' : ready.install === 'updated' ? `installed over version ${ready.previousVersion}` : 'installed'}.` });
+  state.android = { deviceId: ready.device.id, device, packageName: ready.apk.packageName, versionCode: ready.apk.versionCode };
+  const session = await androidSession({
+    pid: state.projectId, ws: workspaceDir(state.projectId), deviceId: ready.device.id, deviceName: device,
+    packageName: ready.apk.packageName, activity: ready.apk.launchableActivity ?? undefined, roles: project.roles ?? [],
+  });
+  try {
+    return await runSdkStage(state, { ...stageDef, device }, project, apiBase, abort, { ...opts, mcp: { android: session.server } });
+  } finally {
+    await session.close();
+  }
+}
+
+async function runSdkStage(state, stageDef, project, apiBase, abort, { prompt, resumeSession, liveConfig, holder, mcp = null } = {}) {
   const { query } = await import('@anthropic-ai/claude-agent-sdk');
   const W = workspaceDir(state.projectId);
   const def = withAi(agentDefinition(stageDef.agent), state.execution);
@@ -701,7 +770,8 @@ async function runSdkStage(state, stageDef, project, apiBase, abort, { prompt, r
       // No background tasks: a backgrounded command ends the agent's turn and the stage then idles
       // (stage 5 attempt 2 did, waking itself with ScheduleWakeup).
       env: agentEnv({ ...process.env, ENABLE_CLAUDEAI_MCP_SERVERS: 'false', CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }, state.execution),
-      mcpServers: {
+      // an Android stage brings its own servers (the phone tools, or none); a web stage has the browser
+      mcpServers: mcp ?? {
         'playwright-test': {
           type: 'stdio', command: process.execPath,
           args: [join(ROOT, 'node_modules', 'playwright', 'cli.js'), 'run-test-mcp-server', '-c', liveConfig ?? join(W, 'playwright.config.ts'), ...headless],
@@ -724,7 +794,7 @@ async function runSdkStage(state, stageDef, project, apiBase, abort, { prompt, r
     if (msg.type === 'assistant') {
       for (const block of msg.message.content ?? []) {
         if (block.type === 'text' && block.text.trim()) log(state, stageDef.n, { kind: 'text', text: block.text });
-        if (block.type === 'tool_use') log(state, stageDef.n, { kind: 'tool', tool: block.name.replace(/^mcp__playwright-test__/, 'browser:'), text: JSON.stringify(block.input).slice(0, 400) });
+        if (block.type === 'tool_use') log(state, stageDef.n, { kind: 'tool', tool: block.name.replace(/^mcp__playwright-test__/, 'browser:').replace(/^mcp__android__android_/, 'phone:'), text: JSON.stringify(block.input).slice(0, 400) });
       }
     }
     if (msg.type === 'user' && Array.isArray(msg.message?.content)) {
@@ -748,6 +818,8 @@ async function runSdkStage(state, stageDef, project, apiBase, abort, { prompt, r
 
 /** Fallback: `claude -p … --output-format stream-json`, when the SDK cannot be loaded. */
 function runWithCli(state, stageDef, project, apiBase, abort, { prompt, resumeSession, holder } = {}) {
+  // the phone tools live inside TestNova and reach the agent only through the Agent SDK
+  if (stageDef.android) return Promise.reject(new Error('Android stages need the Claude Agent SDK (@anthropic-ai/claude-agent-sdk), which could not be loaded on this PC. Run npm install in the TestNova folder and restart the dashboard.'));
   const def = withAi(agentDefinition(stageDef.agent), state.execution);
   noteAi(state, stageDef.n, def);
   const stage = holder ?? state.stages[stageDef.n - 1];
@@ -1122,6 +1194,29 @@ async function drive(state, from, apiBase) {
   return publish(state);
 }
 
+/**
+ * What the project's pipeline can run on. Web projects run the web stages; an Enterprise project
+ * that tests native Android only runs the Android stages. Web + Android together waits for the
+ * combined pipeline: running only one half would report the project as tested when it is not.
+ * `state`: a run that has started keeps its platform; switching needs a restart. Returns the platform.
+ */
+function requirePlatform(id, state = null) {
+  const project = projectView(id);
+  const platforms = project?.platforms ?? ['web'];
+  if (platforms.includes('android') && platforms.includes('web')) {
+    throw Object.assign(failure('This Enterprise project tests Web + Native Android. The combined pipeline (both platforms and the data checks between them) is not available yet. Choose Native Android or Web on the Setup screen to run that platform\'s pipeline.', 409), { code: 'ANDROID_NOT_READY' });
+  }
+  const platform = platformOf(id);
+  if (platform === 'android') {
+    if (typeKeys(project.testingTypes).length) throw Object.assign(failure('Native Android runs test Full Coverage. Choose Full Coverage as the testing type on the Setup screen.', 409), { code: 'ANDROID_TESTING_TYPE' });
+    if (!listApks(id).length) throw Object.assign(failure('Upload the Android app (APK) on the Setup screen before starting the pipeline.', 409), { code: 'ANDROID_NO_APK' });
+  }
+  if (state && started(state) && (state.platform ?? 'web') !== platform) {
+    throw Object.assign(failure(`This pipeline ran on ${(state.platform ?? 'web') === 'android' ? 'Native Android' : 'the web'}, and the project now tests ${platform === 'android' ? 'Native Android' : 'the web'}. Restart the pipeline to run it on ${platform === 'android' ? 'Native Android' : 'the web'}: the earlier plans, results and scripts move to qa/archive/.`, 409), { code: 'PLATFORM_CHANGED' });
+  }
+  return platform;
+}
+
 function requireProject(id) {
   if (!isProjectId(id)) throw failure('Configure a project on the Setup screen first.');
   const state = loadState(id);
@@ -1294,14 +1389,17 @@ function recordPlanSwitch(state, from, to) {
 
 export function startPipeline(id, { pauseForReview, switchTestingType: confirmSwitch, securityAuthorization, actor } = {}, apiBase) {
   if (running.has(id)) throw failure('This project\'s pipeline is already running.');
-  requireProject(id);
+  const platform = requirePlatform(id, requireProject(id));
   requireClaude();
   const state = loadState(id);
+  state.platform = platform;
   if (typeof pauseForReview === 'boolean') state.pauseForReview = pauseForReview;
   const project = projectView(id);
   const wanted = project?.testingTypes ?? [];
   const plan = planOf(project?.plan);
   const ran = started(state);
+  // Pro and Enterprise run the same web stages: moving between them changes no stage
+  if (ran && planOf(state.plan) !== plan && sameStages(state.plan, plan)) recordPlanSwitch(state, planOf(state.plan), plan);
   const planChanged = ran && planOf(state.plan) !== plan;
   // a first start, or a switch of plan or testing types, is a new execution; continuing is not
   const newExecution = !ran || planChanged || !sameTypes(state.testingTypes, wanted);
@@ -1358,14 +1456,17 @@ export function startPipeline(id, { pauseForReview, switchTestingType: confirmSw
 export function restartPipeline(id, opts, apiBase) {
   if (running.has(id)) throw failure('This project\'s pipeline is already running.');
   requireProject(id);
+  const platform = requirePlatform(id);
   requireClaude();
   const prev = loadState(id);
   // a restart is a new run: a fresh authorization for Security Testing
   const state = freshState(id);
+  state.platform = platform;
   state.testingTypes = typeForRun(id, state, opts ?? {});
   state.plan = planOf(projectView(id)?.plan);
-  // a restart under other types must not leave the old types' plans and specs mixed in
-  if (!sameTypes(prev.testingTypes, state.testingTypes) && prev.stages.slice(2).some((s) => s.status !== 'waiting')) {
+  // a restart under other types, or on another platform, must not leave the old plans and specs mixed in
+  const otherPlatform = (prev.platform ?? 'web') !== platform;
+  if ((otherPlatform || !sameTypes(prev.testingTypes, state.testingTypes)) && prev.stages.slice(2).some((s) => s.status !== 'waiting')) {
     const archive = archiveTypedOutputs(id, prev.testingTypes);
     if (archive) state.switches = [...(prev.switches ?? []), { at: Date.now(), from: typeKeys(prev.testingTypes), to: state.testingTypes, archive }].slice(-20);
   }
@@ -1402,6 +1503,7 @@ export function retryStage(id, n, apiBase, { fresh = false } = {}) {
   const s = state.stages[n - 1];
   if (!s) throw failure('Unknown stage', 404);
   state.plan = requireInPlan(id, state, n);
+  state.platform = requirePlatform(id, state);
   requireClaude();
   s.resumable = !fresh && RESUMABLE.has(s.status) && s.attempt > 0;
   if (!s.resumable) s.sessionId = null;
@@ -1436,6 +1538,7 @@ export function approveStage(id, n, apiBase) {
   const state = requireProject(id);
   const s = state.stages[n - 1];
   if (!s || s.status !== 'review') throw failure('This stage is not waiting for review.');
+  state.platform = requirePlatform(id, state);
   requireClaude();
   state.plan = planForRun(id, state);
   s.status = 'passed';

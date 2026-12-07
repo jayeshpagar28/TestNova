@@ -22,6 +22,7 @@ import { basename, extname, join } from 'node:path';
 import { PROJECTS, ROOT, activeProjectId as defaultProjectId, ensureWorkspace, isProjectId, projectIds, setActiveProject } from './workspace.mjs';
 import { parseTestingTypes, typeKeys } from './testing-types.mjs';
 import { NEW_PROJECT, evidenceOf, parseEvidence, parsePlan, planOf } from './plan.mjs';
+import { listApks, parsePlatforms, platformsOf } from './enterprise.mjs';
 
 const require = createRequire(import.meta.url);
 const ROOT_ENV = join(ROOT, '.env');
@@ -87,10 +88,14 @@ export function projectView(id = activeProjectId()) {
   if (!project) return null;
   // older project.json files hold one `testingType`: every reader sees the list
   const { testingType, ...rest } = project;
+  const plan = planOf(project.plan);
   return {
     ...rest,
     testingTypes: typeKeys(project.testingTypes ?? testingType),
-    plan: planOf(project.plan),
+    plan,
+    // Enterprise only: what it tests, and its Android app versions (newest first)
+    platforms: platformsOf(plan, project.platforms),
+    ...(plan === 'enterprise' ? { apks: listApks(id) } : {}),
     evidence: evidenceOf(project.evidence),
     roles: (project.roles ?? []).map((r) => ({ ...r, credentials: credentialState(id, r.key) })),
     sources: readJson(dir(id, 'knowledge', 'sources.json'), []),
@@ -130,15 +135,29 @@ export async function checkUrl(raw) {
 export async function saveProject(body) {
   const name = String(body.name ?? '').trim();
   if (!name) throw fail('Project name is required.');
-  const url = validateUrl(body.url);
-  const probe = await checkUrl(url);
-  if (!probe.reachable) throw fail(`${url} is not reachable from this PC (${probe.status ? `HTTP ${probe.status}` : probe.error}). Check the URL, VPN or that the environment is up.`, 422);
-  const browsers = (Array.isArray(body.browsers) ? body.browsers : []).filter((b) => BROWSERS.includes(b));
-  if (!browsers.length) throw fail('Choose at least one browser.');
-  const environment = String(body.environment ?? '').trim() || 'QA';
-
   if (body.id && !validId(body.id)) throw fail('Unknown project', 404);
   const creating = !body.id;
+  const saved = creating ? null : readJson(dir(body.id, 'project.json'), null);
+  // Plan and evidence: what the form sends, else what is saved. A new project without them gets the
+  // new-project settings; an older project without them stays without, so it behaves as before.
+  const plan = body.plan !== undefined ? parsePlan(body.plan) : creating ? NEW_PROJECT.plan : saved?.plan;
+  const evidence = body.evidence !== undefined ? parseEvidence(body.evidence) : creating ? NEW_PROJECT.evidence : saved?.evidence;
+  // Enterprise only: web, native Android or both. A project without web needs no URL or browsers.
+  const platforms = planOf(plan) !== 'enterprise' ? null
+    : body.platforms !== undefined ? parsePlatforms(body.platforms) : platformsOf('enterprise', saved?.platforms);
+  const web = !platforms || platforms.includes('web');
+  let url = '';
+  if (web) {
+    url = validateUrl(body.url);
+    const probe = await checkUrl(url);
+    if (!probe.reachable) throw fail(`${url} is not reachable from this PC (${probe.status ? `HTTP ${probe.status}` : probe.error}). Check the URL, VPN or that the environment is up.`, 422);
+  } else if (String(body.url ?? '').trim()) {
+    url = validateUrl(body.url); // kept for a later switch back to web; not used for Android
+  }
+  const browsers = (Array.isArray(body.browsers) ? body.browsers : []).filter((b) => BROWSERS.includes(b));
+  if (web && !browsers.length) throw fail('Choose at least one browser.');
+  const environment = String(body.environment ?? '').trim() || 'QA';
+
   if (creating && projectIds().some((pid) => readJson(dir(pid, 'project.json'), {})?.name?.trim().toLowerCase() === name.toLowerCase())) {
     throw fail(`A project named "${name}" already exists. Pick it from the project list, or use another name.`, 409);
   }
@@ -152,10 +171,6 @@ export async function saveProject(body) {
   const testingTypes = 'testingTypes' in body ? parseTestingTypes(body.testingTypes)
     : 'testingType' in body ? parseTestingTypes(body.testingType)
       : typeKeys(previous?.testingTypes ?? previous?.testingType);
-  // Plan and evidence: what the form sends, else what is saved. A new project without them gets the
-  // new-project settings; an older project without them stays without, so it behaves as before.
-  const plan = body.plan !== undefined ? parsePlan(body.plan) : creating ? NEW_PROJECT.plan : previous?.plan;
-  const evidence = body.evidence !== undefined ? parseEvidence(body.evidence) : creating ? NEW_PROJECT.evidence : previous?.evidence;
   const roles = [];
   const env = {};
   const input = Array.isArray(body.roles) && body.roles.length ? body.roles : [{ name: 'Default' }];
@@ -183,11 +198,14 @@ export async function saveProject(body) {
     // The list replaces the single `testingType` older versions wrote.
     ...(testingTypes.length ? { testingTypes } : {}),
     ...(plan ? { plan } : {}),
+    ...(platforms ? { platforms } : {}),
     ...(evidence ? { evidence } : {}),
     createdAt: previous?.createdAt ?? new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
   writeJson(dir(id, 'project.json'), project);
+  // again now that project.json names the platforms: an Android project gets the Mobilewright framework
+  ensureWorkspace(id);
   setActiveProject(id);
   if (!existsSync(dir(id, 'knowledge', 'sources.json'))) writeJson(dir(id, 'knowledge', 'sources.json'), []);
   writeAgentIndexes(id);
