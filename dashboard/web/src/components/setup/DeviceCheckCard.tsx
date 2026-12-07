@@ -153,7 +153,29 @@ export function DeviceCheckCard({ project, disabled }: { project: Project; disab
       {checks.length > 0 && (
         <>
           <p className="mt-5 text-[12.5px] text-ink-2">Device checks</p>
-          <ul className="mt-2 flex flex-col gap-2">{checks.slice(0, 5).map((c) => <CheckView key={c.id} check={c} />)}</ul>
+          {/* the newest in full; earlier ones one line each, opened on demand */}
+          <ul className="mt-2 flex flex-col gap-2"><CheckView key={checks[0].id} check={checks[0]} /></ul>
+          {checks.length > 1 && (
+            <>
+              <p className="mt-4 text-[12px] text-ink-3">Earlier checks</p>
+              <ul className="mt-1.5 flex flex-col gap-1.5">
+                {checks.slice(1, 10).map((c) => (
+                  <li key={c.id} className="min-w-0">
+                    <details className="group rounded-xl border border-line bg-white/[0.02]">
+                      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 px-3 py-2 text-[12px]">
+                        <span className={`rounded-full border px-2 py-0.5 text-[10.5px] capitalize ${c.status === 'passed' ? 'border-good/40 bg-good/10 text-good' : c.status === 'failed' ? 'border-bad/40 bg-bad/10 text-bad' : 'border-electric/40 bg-electric/10 text-electric'}`}>{c.status}</span>
+                        <span className="text-ink-2">{c.app.label ?? c.app.packageName} {c.app.versionName ?? ''}</span>
+                        <span className="text-ink-3">{new Date(c.startedAt).toLocaleString()} · {c.id}</span>
+                        <span className="ml-auto text-[11.5px] text-ink-3 group-open:hidden">Show</span>
+                        <span className="ml-auto hidden text-[11.5px] text-ink-3 group-open:inline">Hide</span>
+                      </summary>
+                      <ul className="px-2 pb-2"><CheckView check={c} /></ul>
+                    </details>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
         </>
       )}
     </Card>

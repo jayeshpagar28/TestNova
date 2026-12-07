@@ -268,6 +268,7 @@ async function run(pid, record, { apkPath, activity, onChange }) {
   const { packageName } = record.app;
   let device = null;
   let recording = false;
+  let outcome = 'failed';
   const update = () => {
     save(pid, record);
     onChange(record);
@@ -307,7 +308,8 @@ async function run(pid, record, { apkPath, activity, onChange }) {
         await device.installApp(apkPath);
         const after = await installed();
         if (!after) throw new Error('The install reported success, but the app is not on the phone.');
-        return `${before ? `Updated from ${before.version ?? 'an earlier version'}` : 'Installed'}; the phone reports version ${after.version ?? 'unknown'}`;
+        const how = !before ? 'Installed' : before.version && before.version === after.version ? 'Reinstalled' : `Updated from ${before.version ?? 'an earlier version'}`;
+        return `${how}; the phone reports version ${after.version ?? 'unknown'}`;
       });
     } else {
       await step('Find installed app', async () => {
@@ -333,6 +335,14 @@ async function run(pid, record, { apkPath, activity, onChange }) {
       // the first screen settles (splash, permission prompt) before it is judged
       await pause(3000);
       const front = await device.getForegroundApp();
+      // On a first launch the app often asks for a permission. Android shows that dialog from its
+      // own permission app, so that app is in front while ours is open underneath. It counts as
+      // open when the dialog names this app; the check never answers the dialog (the AI stages
+      // test permissions), so the screenshot shows it.
+      if (front?.bundleId !== packageName && /permissioncontroller$/i.test(front?.bundleId ?? '')) {
+        const asks = await permissionPrompt(device, record.app.label ?? packageName);
+        if (asks) return `${record.app.label ?? packageName} is open and Android is asking for a permission: "${asks}" The check leaves it unanswered.`;
+      }
       if (front?.bundleId !== packageName) throw new Error(`The app did not stay open: ${front?.name ?? front?.bundleId ?? 'another app'} is in the foreground.`);
       return `${front.name ?? packageName} is open`;
     });
@@ -340,9 +350,9 @@ async function run(pid, record, { apkPath, activity, onChange }) {
       writeFileSync(join(dir, 'screenshot.png'), await device.screen.screenshot());
       record.evidence.push('screenshot.png');
     });
-    record.status = 'passed';
+    outcome = 'passed';
   } catch (e) {
-    record.status = 'failed';
+    outcome = 'failed';
     record.error = `${e.step ?? 'Check'}: ${String(e.message ?? e).split('\n')[0].slice(0, 400)}`;
     record.advice = e.advice ?? installAdvice(e.message);
     // the screen at the moment of failure, when the device is still reachable; never the lock
@@ -368,6 +378,9 @@ async function run(pid, record, { apkPath, activity, onChange }) {
       await step('Close app', () => device.terminateApp(packageName), { soft: true }).catch(() => {});
     }
     if (device) await device.close().catch(() => {});
+    // only now, after the recording is saved and the app closed: the page follows a check while
+    // it is running and stops at its outcome, so an earlier outcome left those steps spinning
+    record.status = outcome;
     record.endedAt = Date.now();
     update();
   }
@@ -378,6 +391,27 @@ async function run(pid, record, { apkPath, activity, onChange }) {
 async function installedVersion(serial, packageName) {
   const out = await adb(serial, ['shell', 'dumpsys', 'package', packageName], 30_000).catch(() => '');
   return out.match(/versionCode=(\d+)/)?.[1] ?? null;
+}
+
+/**
+ * The text of Android's permission dialog when it names the app (e.g. "Allow MapMyMaintenance to
+ * take pictures and record video?"), else null: the dialog is the app's own request.
+ */
+async function permissionPrompt(device, appLabel) {
+  try {
+    const texts = [];
+    const walk = (nodes) => {
+      for (const n of nodes ?? []) {
+        for (const t of [n.text, n.label]) if (t) texts.push(String(t));
+        walk(n.children);
+      }
+    };
+    walk(await device.screen.viewTree());
+    const label = String(appLabel).toLowerCase();
+    return texts.find((t) => t.toLowerCase().includes(label) && /allow/i.test(t))?.slice(0, 200) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /**
